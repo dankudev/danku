@@ -1,8 +1,25 @@
-import { type Owner, Resource } from "../resource.ts";
+import { createHash } from "node:crypto";
+import { readdir, readFile } from "node:fs/promises";
+import { isAbsolute, join, relative, sep } from "node:path";
+
+import { CliError } from "../../error.ts";
+import type { Run } from "../../run.ts";
+import { type Owner, Resource, resources } from "../resource.ts";
 import { cloudflare, listTagged, retag, tag } from "./api.ts";
+import { Worker } from "./worker.ts";
+
+/** What deploy.ts sets on a D1 database. */
+export interface D1Inputs {
+  /**
+   * Its migrations folder, relative to the repo root, e.g. `apps/web/src/lib/server/db/migrations`:
+   * `danku generate` points wrangler at it in each app that binds the database, and `danku deploy`
+   * applies new migrations before uploading any Worker.
+   */
+  migrations?: string;
+}
 
 /** A Cloudflare D1 database. A data kind: never deleted, its orphans are only reported. */
-export class D1 extends Resource {
+export class D1 extends Resource<D1Inputs> {
   // Local dev uses wrangler's local D1.
   static ciOnly = true;
 
@@ -34,11 +51,64 @@ export class D1 extends Resource {
     );
   }
 
-  constructor(name: string) {
-    super(name, {});
+  constructor(name: string, inputs: D1Inputs = {}) {
+    super(name, inputs);
+    const { migrations } = inputs;
+    if (migrations && (isAbsolute(migrations) || migrations.split(/[/\\]/).includes(".."))) {
+      throw new CliError(
+        `D1 "${name}": migrations must be a folder inside the repo, relative to its root`,
+      );
+    }
   }
 
-  async create(owner: Owner): Promise<void> {
+  /** The app of a Worker that binds it: wrangler applies migrations with that app's config. */
+  private app(): string | undefined {
+    return resources.find(
+      (it): it is Worker =>
+        it instanceof Worker && Object.values(it.inputs.bindings ?? {}).includes(this),
+    )?.inputs.app;
+  }
+
+  /**
+   * Its migrations, as wrangler applies them: the `.sql` files directly in the folder, by name. None
+   * until the first `migrations:add`.
+   */
+  private async migrationFiles(root: string): Promise<string[]> {
+    if (!this.inputs.migrations) return [];
+    const dir = join(root, this.inputs.migrations);
+    const entries = await readdir(dir, { withFileTypes: true }).catch(
+      (error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return [];
+        throw error;
+      },
+    );
+    return entries
+      .filter((entry) => entry.isFile() && entry.name.endsWith(".sql"))
+      .map((entry) => join(dir, entry.name))
+      .sort();
+  }
+
+  /** Its migrations, so a new one redeploys it. Empty without any, as before migrations existed. */
+  async fingerprint(root: string): Promise<string> {
+    const files = await this.migrationFiles(root);
+    if (files.length === 0) return "";
+    const hash = createHash("sha256");
+    for (const file of files) {
+      // Paths with `/` on every OS, so a laptop and CI agree on the hash.
+      hash.update(relative(root, file).split(sep).join("/")).update(await readFile(file));
+    }
+    return hash.digest("hex");
+  }
+
+  check(): void {
+    if (this.inputs.migrations && !this.app()) {
+      throw new CliError(
+        `D1 "${this.name}": no Worker binds it, so its migrations can't be applied; bind it to the app's Worker`,
+      );
+    }
+  }
+
+  async create(owner: Owner, root: string, run: Run): Promise<void> {
     const { client, path } = cloudflare();
     const { data } = await client.d1CreateDatabase({
       path,
@@ -50,11 +120,33 @@ export class D1 extends Resource {
     // Set before tagging, so the planner knows the database exists even if tagging fails.
     this.id = id;
     this.outputs = {};
-    await tag({ type: "d1_database", id }, owner);
+    if (!this.inputs.migrations) return tag({ type: "d1_database", id }, owner);
+    // Tagged without the hash until its migrations are applied, so failed ones are retried.
+    await tag({ type: "d1_database", id }, { ...owner, hash: undefined });
+    await this.update(owner, root, run);
   }
 
-  // Nothing about a D1 database changes in place; only the hash in its tags.
-  async update(owner: Owner): Promise<void> {
+  /**
+   * Applies new migrations, which wrangler tracks in the database itself, then the hash. Runs before
+   * any Worker is uploaded, so new code never meets an old schema. Wrangler finds the database by
+   * its name and, without a TTY, doesn't ask before applying.
+   */
+  async update(owner: Owner, root: string, run: Run): Promise<void> {
+    if ((await this.migrationFiles(root)).length > 0) {
+      await run(
+        "vp",
+        [
+          "exec",
+          "wrangler",
+          "d1",
+          "migrations",
+          "apply",
+          this.cloudName(owner.project),
+          "--remote",
+        ],
+        join(root, this.app()!),
+      );
+    }
     await retag({ type: "d1_database", id: this.id! }, owner);
   }
 }

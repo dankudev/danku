@@ -1,0 +1,8 @@
+node_modules
+dist
+*.log
+.DS_Store
+
+# Projects sv/testing scaffolds for the add-on tests
+.test-output
+.vitest/

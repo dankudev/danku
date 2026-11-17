@@ -33,6 +33,7 @@
   "exports": {
     ".": "./dist/index.mjs",
     "./deploy/cloudflare": "./dist/deploy/cloudflare.mjs",
+    "./vite": "./dist/vite.mjs",
     "./package.json": "./package.json"
   },
   "publishConfig": {

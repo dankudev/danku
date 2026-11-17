@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
-import { readdir, readFile, writeFile } from "node:fs/promises";
-import { join, relative, sep } from "node:path";
+import { readdir, readFile } from "node:fs/promises";
+import { join, posix, relative, sep } from "node:path";
 
 import { CliError } from "../../error.ts";
 import type { Run } from "../../run.ts";
 import { type Owner, Resource } from "../resource.ts";
 import { cloudflare, listTagged, retag, tag } from "./api.ts";
 import type { D1 } from "./d1.ts";
-import { type Subdomain, Zone } from "./zone.ts";
+import { hostnameIn, type InZone } from "./zone.ts";
 
 /**
  * Pins the Workers runtime's behaviour for every Worker. danku sets it, so upgrading danku is how it
@@ -16,27 +16,29 @@ import { type Subdomain, Zone } from "./zone.ts";
  */
 export const compatibilityDate = "2026-10-13";
 
+/** Where the app's `preview` script (`wrangler dev … --port 4173`) serves a local build. */
+export const previewHost = "localhost:4173";
+
 /** Where adapter-cloudflare writes the build, relative to the app. */
 const output = ".svelte-kit/cloudflare";
 /** Every folder that build spans: `_worker.js` imports the server code from the second. */
 const build = [output, `${output}-tmp`];
 
-/** What deploy.ts sets on a Worker. */
-export interface WorkerInputs {
+/**
+ * What deploy.ts sets on a Worker. Where the app is served: `zone` (example.com), or `subdomain` in
+ * it (`"app"`, app.example.com); Cloudflare creates the DNS record and certificate. Without a zone,
+ * the app is served on workers.dev.
+ */
+export type WorkerInputs = {
   /** The app's folder, relative to the repo root, e.g. `apps/web`. */
   app: string;
   /** Binding name → resource, e.g. `{ DB: db }`; the app reads them from `cloudflare:workers`. */
   bindings?: Record<string, D1>;
-  /**
-   * Where the app is served: a zone (`zone`, example.com) or a hostname in one (`zone.sub("app")`).
-   * Cloudflare creates its DNS record and certificate. Without it, the app is served on workers.dev.
-   */
-  domain?: Zone | Subdomain;
-}
+} & (InZone | { zone?: undefined; subdomain?: undefined });
 
 /**
- * The app's wrangler config: `danku generate` writes it as wrangler.jsonc, without database ids;
- * `danku deploy` writes it as wrangler.deploy.jsonc, with the ids only the cloud knows.
+ * The app's wrangler config, which `danku generate` writes as wrangler.jsonc. `danku deploy` uploads
+ * with that same file: wrangler finds each D1 database by its name, so the config needs no ids.
  */
 export function wranglerConfig(worker: Worker, project: string) {
   const hostname = worker.hostname();
@@ -46,16 +48,22 @@ export function wranglerConfig(worker: Worker, project: string) {
     main: `${output}/_worker.js`,
     compatibility_date: compatibilityDate,
     compatibility_flags: ["nodejs_compat"],
-    // With a domain, the app is served there only: a public workers.dev copy would duplicate it.
-    workers_dev: !hostname,
-    preview_urls: false,
-    ...(hostname && { routes: [{ pattern: hostname, custom_domain: true }] }),
+    // No `workers_dev` or `preview_urls`: wrangler's defaults serve the app on workers.dev (with a
+    // preview URL per version) without a domain, and only on the domain with one.
+    ...(hostname && {
+      routes: [{ pattern: hostname, custom_domain: true }],
+      // Without it, `wrangler dev` rewrites each request to the route's host (Origin included), so
+      // a local build, which accepts form posts only from the preview's address, refuses them all.
+      dev: { host: previewHost },
+    }),
     assets: { binding: "ASSETS", directory: output },
     d1_databases: Object.entries(worker.inputs.bindings ?? {}).map(([binding, database]) => ({
       binding,
       database_name: database.cloudName(project),
-      // Unset outside deploy: local dev doesn't need it.
-      database_id: database.id,
+      // Relative to the app, as wrangler reads it: `migrations:apply` there applies them locally.
+      ...(database.inputs.migrations && {
+        migrations_dir: posix.relative(worker.inputs.app, database.inputs.migrations),
+      }),
     })),
   };
 }
@@ -138,19 +146,14 @@ export class Worker extends Resource<WorkerInputs, WorkerOutputs> {
 
   constructor(name: string, inputs: WorkerInputs) {
     super(name, inputs);
-    // zone.sub() also accepts DNS-only names like `_dmarc`, which can't serve a website.
-    const hostname = this.hostname();
-    if (hostname?.includes("_")) {
-      throw new CliError(
-        `Worker "${name}": ${hostname} can't serve a Worker; hostnames use letters, digits and dashes`,
-      );
-    }
+    // Fails on a subdomain that can't be a website's hostname.
+    this.hostname();
   }
 
-  /** The hostname of its `domain`, if it has one. */
+  /** Where it's served, if it has a zone: app.example.com. */
   hostname(): string | undefined {
-    const { domain } = this.inputs;
-    return domain instanceof Zone ? domain.name : domain?.hostname;
+    const { zone, subdomain } = this.inputs;
+    return zone && hostnameIn({ zone, subdomain }, `Worker "${this.name}"`);
   }
 
   /** Where the app is served once deployed. */
@@ -163,8 +166,7 @@ export class Worker extends Resource<WorkerInputs, WorkerOutputs> {
 
   /** Cloudflare only serves custom domains on active zones; pending ones wait for nameservers. */
   check(): void {
-    const { domain } = this.inputs;
-    const zone = domain instanceof Zone ? domain : domain?.zone;
+    const { zone } = this.inputs;
     const status = zone?.outputs?.status;
     if (zone && status !== "active") {
       throw new CliError(
@@ -197,7 +199,7 @@ export class Worker extends Resource<WorkerInputs, WorkerOutputs> {
   }
 
   async create(owner: Owner, root: string, run: Run): Promise<void> {
-    await this.upload(owner, root, run);
+    await this.upload(root, run);
     // Cloudflare tags a Worker by its immutable id, which exists only once uploaded.
     const { client, path } = cloudflare();
     const { data } = await client.workerScriptListWorkers({ path });
@@ -209,15 +211,16 @@ export class Worker extends Resource<WorkerInputs, WorkerOutputs> {
   }
 
   async update(owner: Owner, root: string, run: Run): Promise<void> {
-    await this.upload(owner, root, run);
+    await this.upload(root, run);
     await retag({ type: "worker", id: this.id! }, owner);
   }
 
-  /** Writes wrangler.deploy.jsonc next to the app's wrangler.jsonc and deploys the build with it. */
-  private async upload(owner: Owner, root: string, run: Run): Promise<void> {
-    const app = join(root, this.inputs.app);
-    const config = `${JSON.stringify(wranglerConfig(this, owner.project), null, 2)}\n`;
-    await writeFile(join(app, "wrangler.deploy.jsonc"), config);
-    await run("vp", ["exec", "wrangler", "deploy", "--config", "wrangler.deploy.jsonc"], app);
+  /**
+   * Deploys the build with the app's wrangler.jsonc, as `danku generate` wrote it (CI runs it in
+   * `prepare` and `build`). Without a TTY, wrangler doesn't write the database ids it finds back
+   * into the file.
+   */
+  private async upload(root: string, run: Run): Promise<void> {
+    await run("vp", ["exec", "wrangler", "deploy"], join(root, this.inputs.app));
   }
 }

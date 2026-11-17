@@ -1,4 +1,5 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
@@ -254,23 +255,12 @@ test("a first deploy creates the database, then uploads and tags the Worker boun
     stderr: "",
   });
 
+  // Uploaded with the app's generated wrangler.jsonc, which deploy leaves as it is: wrangler finds
+  // the database created moments before by its name.
   expect(wrangler.run.mock.calls).toEqual([
-    [
-      "vp",
-      ["exec", "wrangler", "deploy", "--config", "wrangler.deploy.jsonc"],
-      join(dir, "apps/web"),
-    ],
+    ["vp", ["exec", "wrangler", "deploy"], join(dir, "apps/web")],
   ]);
-  // The generated config plus the id of the database created moments before.
-  const config = JSON.parse(await readFile(join(dir, "apps/web/wrangler.deploy.jsonc"), "utf8"));
-  expect(config).toMatchObject({
-    name: "acme-web",
-    main: ".svelte-kit/cloudflare/_worker.js",
-    workers_dev: true,
-    preview_urls: false,
-    d1_databases: [{ binding: "DB", database_name: "acme-db", database_id: databaseId }],
-  });
-  expect(config).not.toHaveProperty("routes");
+  expect(existsSync(join(dir, "apps/web/wrangler.jsonc"))).toBe(false);
   expect(writes(requests)).toEqual(["POST /d1/database", "PUT /tags", "PUT /tags"]);
   expect(requests.filter(({ route }) => route === "PUT /tags")[1].body).toEqual({
     resource_type: "worker",
@@ -336,6 +326,70 @@ test("the same build skips the Worker, a new build redeploys it", async () => {
   }
 });
 
+test("migrations are applied before the Worker is uploaded, and again once one is added", async () => {
+  const migrations = "apps/web/src/lib/server/db/migrations";
+  const dir = await project({
+    ...built(
+      `new Worker("web", { app: "apps/web", bindings: { DB: new D1("db", { migrations: "${migrations}" }) } });`,
+    ),
+    [`${migrations}/0000_init.sql`]: "CREATE TABLE `user` (`id` text PRIMARY KEY);",
+    // drizzle-kit's own records, which wrangler doesn't apply.
+    [`${migrations}/meta/_journal.json`]: "{}",
+  });
+  const wrangler = fakeWrangler();
+  const requests = mockCloudflare({
+    "POST /d1/database": ok({ uuid: databaseId }),
+    "GET /workers/scripts": wrangler.scripts,
+    "GET /tags": ok({ tags: { "danku.project": "acme", "danku.name": "db" } }),
+    "PUT /tags": ok({}),
+  });
+
+  expect(await danku(["deploy"], wrangler.run)).toEqual({
+    exitCode: 0,
+    stdout: `+ D1 db: create acme-db\n+ Worker web: create acme-web → ${workersDev}`,
+    stderr: "",
+  });
+  const apply = [
+    "vp",
+    ["exec", "wrangler", "d1", "migrations", "apply", "acme-db", "--remote"],
+    join(dir, "apps/web"),
+  ];
+  expect(wrangler.run.mock.calls).toEqual([
+    apply,
+    ["vp", ["exec", "wrangler", "deploy"], join(dir, "apps/web")],
+  ]);
+  // The database's hash is stored only once its migrations are applied, so a deploy that fails
+  // to apply them tries again.
+  const [created, migrated, workerTags] = requests
+    .filter(({ route }) => route === "PUT /tags")
+    .map(({ body }) => (body as { tags: Record<string, string> }).tags);
+  expect(created).toEqual({ "danku.project": "acme", "danku.name": "db" });
+  expect(migrated).toEqual({ ...created, "danku.hash": expect.any(String) });
+  expect(writes(requests)).toEqual(["POST /d1/database", "PUT /tags", "PUT /tags", "PUT /tags"]);
+
+  // A new migration: applied again; the Worker, built the same, stays.
+  const changed = await copy(dir);
+  await writeFile(join(changed, migrations, "0001_posts.sql"), "CREATE TABLE `post` (`id` text);");
+  const run = vi.fn<Run>();
+  const again = mockCloudflare({
+    "GET /tags/resources": ok([
+      tagged(databaseId, migrated),
+      tagged(workerTag, workerTags, "worker"),
+    ]),
+    "GET /d1/database": ok([{ uuid: databaseId, name: "acme-db" }]),
+    "GET /workers/scripts": ok([{ id: "acme-web", tag: workerTag }]),
+    "GET /tags": ok({ tags: migrated }),
+    "PUT /tags": ok({}),
+  });
+  expect(await danku(["deploy"], run)).toEqual({
+    exitCode: 0,
+    stdout: `~ D1 db: update acme-db\n= Worker web: no changes → ${workersDev}`,
+    stderr: "",
+  });
+  expect(run.mock.calls).toEqual([[apply[0], apply[1], join(changed, "apps/web")]]);
+  expect(writes(again)).toEqual(["PUT /tags"]);
+});
+
 /** The account's zones: acme.dev, ready to serve, and one nobody declared. */
 const zones = (status = "active") =>
   ok([
@@ -343,7 +397,7 @@ const zones = (status = "active") =>
     { id: "other-zone-id", name: "other.dev", status: "active" },
   ]);
 const onDomain = `const zone = new Zone("acme.dev");
-new Worker("web", { app: "apps/web", domain: zone.sub("app") });`;
+new Worker("web", { app: "apps/web", zone, subdomain: "app" });`;
 
 test("a Worker on a domain adopts the zone, then is served there", async () => {
   await project(built(onDomain));
@@ -378,15 +432,6 @@ test("a Worker on a domain adopts the zone, then is served there", async () => {
       "danku.name": "acme.dev",
       "danku.hash": expect.any(String),
     },
-  });
-  // Served on the domain only: Cloudflare creates its DNS record and certificate.
-  const config = JSON.parse(
-    await readFile(join(process.cwd(), "apps/web/wrangler.deploy.jsonc"), "utf8"),
-  );
-  expect(config).toMatchObject({
-    workers_dev: false,
-    preview_urls: false,
-    routes: [{ pattern: "app.acme.dev", custom_domain: true }],
   });
 
   // Next deploy: the zone is danku's now, and unchanged.
@@ -486,9 +531,9 @@ test("a renamed Worker keeping its domain frees it before the new one is uploade
 });
 
 const mail = `const zone = new Zone("acme.dev");
-new DnsRecord("mail", { domain: zone, type: "MX", content: "smtp.google.com", priority: 1 });
-new DnsRecord("spf", { domain: zone, type: "TXT", content: "v=spf1 include:_spf.google.com ~all" });
-new DnsRecord("dmarc", { domain: zone.sub("_dmarc"), type: "TXT", content: "v=DMARC1; p=quarantine" });`;
+new DnsRecord("mail", { zone, type: "MX", content: "smtp.google.com", priority: 1 });
+new DnsRecord("spf", { zone, type: "TXT", content: "v=spf1 include:_spf.google.com ~all" });
+new DnsRecord("dmarc", { zone, subdomain: "_dmarc", type: "TXT", content: "v=DMARC1; p=quarantine" });`;
 const records = `/zones/${zoneId}/dns_records`;
 /** Records already in acme.dev, added by hand; Cloudflare returns TXT content quoted. */
 const handMade = [
@@ -593,8 +638,8 @@ test("DNS records are created and kept, and hand-made ones left alone", async ()
   // it, and records removed from deploy.ts are deleted, also in a zone deploy.ts no longer uses.
   await project(
     acme(`const zone = new Zone("acme.dev");
-new DnsRecord("mail", { domain: zone, type: "MX", content: "smtp.google.com", priority: 5 });
-new DnsRecord("spf-google", { domain: zone, type: "TXT", content: "v=spf1 include:_spf.google.com ~all" });`),
+new DnsRecord("mail", { zone, type: "MX", content: "smtp.google.com", priority: 5 });
+new DnsRecord("spf-google", { zone, type: "TXT", content: "v=spf1 include:_spf.google.com ~all" });`),
   );
   const otherRecords = "/zones/other-zone-id/dns_records";
   const changed = mockCloudflare({
@@ -649,7 +694,7 @@ test("long TXT content is cut short in the plan, and matched across Cloudflare's
   const key = `v=DKIM1; k=rsa; p=${"A".repeat(400)}`;
   await project(
     acme(
-      `new DnsRecord("dkim", { domain: new Zone("acme.dev").sub("google._domainkey"), type: "TXT", content: "${key}" });`,
+      `new DnsRecord("dkim", { zone: new Zone("acme.dev"), subdomain: "google._domainkey", type: "TXT", content: "${key}" });`,
     ),
   );
   const name = `TXT google._domainkey.acme.dev ${key}`;
@@ -685,15 +730,15 @@ test("long TXT content is cut short in the plan, and matched across Cloudflare's
 });
 
 const www = `const zone = new Zone("acme.dev");
-new DnsRecord("www", { domain: zone.sub("www"), type: "AAAA", content: "100::", proxied: true });`;
+new DnsRecord("www", { zone, subdomain: "www", type: "AAAA", content: "100::", proxied: true });`;
 const rulesets = `/zones/${zoneId}/rulesets`;
 
 test("redirects join the zone's ruleset, are kept, changed and deleted, leaving other rules alone", async () => {
-  const shop = `new DnsRecord("shop", { domain: zone.sub("shop"), type: "AAAA", content: "100::", proxied: true });
-new RedirectRule("shop", { from: zone.sub("shop"), to: "https://acme.com" });`;
+  const shop = `new DnsRecord("shop", { zone, subdomain: "shop", type: "AAAA", content: "100::", proxied: true });
+new RedirectRule("shop", { zone, subdomain: "shop", to: "https://acme.com" });`;
   await project(
     acme(`${www}
-new RedirectRule("www", { from: zone.sub("www"), to: "https://acme.dev" });
+new RedirectRule("www", { zone, subdomain: "www", to: "https://acme.dev" });
 ${shop}`),
   );
   const ids = ["www-id", "shop-id"];
@@ -823,9 +868,9 @@ ${shop}`),
   // from deploy.ts is deleted, its record too; the hand-made rule is never touched.
   await project(
     acme(`${www}
-new RedirectRule("www", { from: zone.sub("www"), to: "https://acme.com/" });
-new DnsRecord("blog", { domain: zone.sub("blog"), type: "AAAA", content: "100::", proxied: true });
-new RedirectRule("blog", { from: zone.sub("blog"), to: "https://acme.com" });`),
+new RedirectRule("www", { zone, subdomain: "www", to: "https://acme.com/" });
+new DnsRecord("blog", { zone, subdomain: "blog", type: "AAAA", content: "100::", proxied: true });
+new RedirectRule("blog", { zone, subdomain: "blog", to: "https://acme.com" });`),
   );
   const changed = mockCloudflare({
     ...account,
@@ -891,7 +936,7 @@ test("in dev, from inside an app, it skips CI-only kinds without a token or netw
     {
       ...acme(
         'const web = new D1("web");\nnew Worker("web", { app: "apps/web", bindings: { DB: web } });\n' +
-          'new DnsRecord("spf", { domain: new Zone("acme.dev"), type: "TXT", content: "v=spf1 -all" });',
+          'new DnsRecord("spf", { zone: new Zone("acme.dev"), type: "TXT", content: "v=spf1 -all" });',
       ),
     },
     "apps/web",
@@ -936,21 +981,34 @@ test("a broken setup stops before calling Cloudflare", async () => {
       files: acme(`new D1("${"x".repeat(59)}");`),
       message: () => `D1 "${"x".repeat(59)}": acme-${"x".repeat(59)} is longer than 63 characters`,
     },
+    ...["../shared/migrations", "/migrations"].map((migrations) => ({
+      files: acme(`new D1("db", { migrations: "${migrations}" });`),
+      message: () => 'D1 "db": migrations must be a folder inside the repo, relative to its root',
+    })),
     ...["Acme.dev", "acme", "acme_dev.com", "-acme.dev"].map((domain) => ({
       files: acme(`new Zone("${domain}");`),
       message: () => `Zone "${domain}": use a lowercase domain name, e.g. example.com`,
     })),
     {
-      files: acme('new Zone("acme.dev").sub("my app");'),
-      message: () => 'Zone "acme.dev": "my app" isn\'t a valid subdomain',
-    },
-    {
-      // Underscores are for DNS names like _dmarc, not for websites.
       files: acme(
-        'new Worker("web", { app: "apps/web", domain: new Zone("acme.dev").sub("my_app") });',
+        'new DnsRecord("x", { zone: new Zone("acme.dev"), subdomain: "my app", type: "TXT", content: "x" });',
+      ),
+      message: () => 'DnsRecord "x": "my app" isn\'t a valid subdomain',
+    },
+    // Underscores are for DNS names like _dmarc, not for websites.
+    {
+      files: acme(
+        'new Worker("web", { app: "apps/web", zone: new Zone("acme.dev"), subdomain: "my_app" });',
       ),
       message: () =>
-        'Worker "web": my_app.acme.dev can\'t serve a Worker; hostnames use letters, digits and dashes',
+        'Worker "web": my_app.acme.dev can\'t serve a website; hostnames use letters, digits and dashes',
+    },
+    {
+      files: acme(
+        'new RedirectRule("www", { zone: new Zone("acme.dev"), subdomain: "my_app", to: "https://acme.dev" });',
+      ),
+      message: () =>
+        'RedirectRule "www": my_app.acme.dev can\'t serve a website; hostnames use letters, digits and dashes',
     },
     ...[
       ['type: "A", content: "acme.dev"', "an A record's content is an IPv4 address"],
@@ -963,33 +1021,33 @@ test("a broken setup stops before calling Cloudflare", async () => {
       ['type: "TXT", content: ""', "a TXT record's content can't be empty"],
       ['type: "SRV", content: "x"', "use one of the types A, AAAA, CNAME, MX, TXT"],
     ].map(([inputs, problem]) => ({
-      files: acme(`new DnsRecord("x", { domain: new Zone("acme.dev"), ${inputs} });`),
+      files: acme(`new DnsRecord("x", { zone: new Zone("acme.dev"), ${inputs} });`),
       message: () => `DnsRecord "x": ${problem}`,
     })),
     {
       // Cloudflare refuses a second identical record; differing labels don't make it a new one.
       files: acme(`const zone = new Zone("acme.dev");
-new DnsRecord("a", { domain: zone, type: "CNAME", content: "Target.acme.dev." });
-new DnsRecord("b", { domain: zone, type: "CNAME", content: "target.acme.dev" });`),
+new DnsRecord("a", { zone, type: "CNAME", content: "Target.acme.dev." });
+new DnsRecord("b", { zone, type: "CNAME", content: "target.acme.dev" });`),
       message: () => 'DnsRecord "b" is the same record as DnsRecord "a"',
     },
     ...["https://acme.dev/home", "acme.dev"].map((to) => ({
       files: acme(
-        `new RedirectRule("www", { from: new Zone("acme.dev").sub("www"), to: "${to}" });`,
+        `new RedirectRule("www", { zone: new Zone("acme.dev"), subdomain: "www", to: "${to}" });`,
       ),
       message: () =>
         'RedirectRule "www": `to` takes a site such as https://example.com, without a path; the path and query of each request are kept',
     })),
     {
       files: acme(
-        `new RedirectRule("www", { from: new Zone("acme.dev").sub("www"), to: "https://www.acme.dev" });`,
+        `new RedirectRule("www", { zone: new Zone("acme.dev"), subdomain: "www", to: "https://www.acme.dev" });`,
       ),
       message: () => 'RedirectRule "www": redirecting www.acme.dev to itself would loop',
     },
     {
       files: acme(`const zone = new Zone("acme.dev");
-new RedirectRule("a", { from: zone.sub("www"), to: "https://acme.dev" });
-new RedirectRule("b", { from: zone.sub("www"), to: "https://acme.com" });`),
+new RedirectRule("a", { zone, subdomain: "www", to: "https://acme.dev" });
+new RedirectRule("b", { zone, subdomain: "www", to: "https://acme.com" });`),
       message: () => 'RedirectRule "b" redirects the same name as RedirectRule "a"',
     },
     {
@@ -1080,6 +1138,13 @@ test("Cloudflare's problems are reported in one line", async () => {
       message: `D1 "db": acme-db already exists, but danku didn't create it; remove it, or change danku/deploy.ts so they don't clash`,
     },
     {
+      // wrangler applies migrations with the config of an app that binds the database.
+      files: acme('new D1("db", { migrations: "apps/web/src/lib/server/db/migrations" });'),
+      routes: {},
+      message:
+        "D1 \"db\": no Worker binds it, so its migrations can't be applied; bind it to the app's Worker",
+    },
+    {
       // danku adopts zones but never creates them.
       files: built(onDomain),
       routes: { "GET /zones": ok([{ id: "other-zone-id", name: "other.dev", status: "active" }]) },
@@ -1107,7 +1172,7 @@ test("Cloudflare's problems are reported in one line", async () => {
     {
       // Cloudflare would refuse it after earlier changes were made: it stops the plan instead.
       files: acme(`const zone = new Zone("acme.dev");
-new DnsRecord("www", { domain: zone.sub("www"), type: "CNAME", content: "acme.pages.dev" });`),
+new DnsRecord("www", { zone, subdomain: "www", type: "CNAME", content: "acme.pages.dev" });`),
       routes: {
         "GET /zones": zones(),
         [`GET /zones/${zoneId}/dns_records`]: ok([
@@ -1119,7 +1184,7 @@ new DnsRecord("www", { domain: zone.sub("www"), type: "CNAME", content: "acme.pa
     },
     {
       files: built(`${onDomain}
-new DnsRecord("app", { domain: zone.sub("app"), type: "A", content: "192.0.2.1" });`),
+new DnsRecord("app", { zone, subdomain: "app", type: "A", content: "192.0.2.1" });`),
       routes: { "GET /zones": zones(), [`GET /zones/${zoneId}/dns_records`]: ok([]) },
       message:
         'DnsRecord "app": app.acme.dev is the domain of Worker "web", and Cloudflare manages its DNS record',
@@ -1127,7 +1192,7 @@ new DnsRecord("app", { domain: zone.sub("app"), type: "A", content: "192.0.2.1" 
     {
       // The same record, added by hand: danku doesn't take it over.
       files: acme(
-        `new DnsRecord("www", { domain: new Zone("acme.dev").sub("www"), type: "AAAA", content: "100::" });`,
+        `new DnsRecord("www", { zone: new Zone("acme.dev"), subdomain: "www", type: "AAAA", content: "100::" });`,
       ),
       routes: {
         "GET /zones": zones(),
@@ -1141,7 +1206,7 @@ new DnsRecord("app", { domain: zone.sub("app"), type: "A", content: "192.0.2.1" 
     {
       // The same record, owned by another danku project: never adopted.
       files: acme(
-        `new DnsRecord("spf", { domain: new Zone("acme.dev"), type: "TXT", content: "v=spf1 -all" });`,
+        `new DnsRecord("spf", { zone: new Zone("acme.dev"), type: "TXT", content: "v=spf1 -all" });`,
       ),
       routes: {
         "GET /tags/resources": ok([
@@ -1157,7 +1222,7 @@ new DnsRecord("app", { domain: zone.sub("app"), type: "A", content: "192.0.2.1" 
     },
     {
       files: acme(`${www}
-new RedirectRule("www", { from: zone.sub("www"), to: "https://acme.dev" });`),
+new RedirectRule("www", { zone, subdomain: "www", to: "https://acme.dev" });`),
       routes: { "GET /zones": zones("pending"), [`GET /zones/${zoneId}/dns_records`]: ok([]) },
       message:
         "RedirectRule \"www\": the domain acme.dev isn't active in Cloudflare yet (it's pending); finish adding it in the dashboard, then deploy again",
@@ -1165,15 +1230,15 @@ new RedirectRule("www", { from: zone.sub("www"), to: "https://acme.dev" });`),
     {
       // Without a proxied record, Cloudflare would never run the redirect.
       files: acme(`const zone = new Zone("acme.dev");
-new DnsRecord("www", { domain: zone.sub("www"), type: "AAAA", content: "100::" });
-new RedirectRule("www", { from: zone.sub("www"), to: "https://acme.dev" });`),
+new DnsRecord("www", { zone, subdomain: "www", type: "AAAA", content: "100::" });
+new RedirectRule("www", { zone, subdomain: "www", to: "https://acme.dev" });`),
       routes: { "GET /zones": zones(), [`GET /zones/${zoneId}/dns_records`]: ok([]) },
       message:
-        'RedirectRule "www": Cloudflare redirects only proxied names; declare one for www.acme.dev, e.g. new DnsRecord("www", { domain: …, type: "AAAA", content: "100::", proxied: true })',
+        'RedirectRule "www": Cloudflare redirects only proxied names; declare one for www.acme.dev, e.g. new DnsRecord("www", { zone, subdomain: "www", type: "AAAA", content: "100::", proxied: true })',
     },
     {
       files: built(`${onDomain}
-new RedirectRule("app", { from: zone.sub("app"), to: "https://acme.dev" });`),
+new RedirectRule("app", { zone, subdomain: "app", to: "https://acme.dev" });`),
       routes: { "GET /zones": zones() },
       message:
         'RedirectRule "app": app.acme.dev is the domain of Worker "web", which the redirect would make unreachable',
@@ -1181,7 +1246,7 @@ new RedirectRule("app", { from: zone.sub("app"), to: "https://acme.dev" });`),
     {
       // Another danku project already redirects the name.
       files: acme(`${www}
-new RedirectRule("www", { from: zone.sub("www"), to: "https://acme.dev" });`),
+new RedirectRule("www", { zone, subdomain: "www", to: "https://acme.dev" });`),
       routes: {
         "GET /zones": zones(),
         [`GET /zones/${zoneId}/dns_records`]: ok([]),
@@ -1206,7 +1271,7 @@ new RedirectRule("www", { from: zone.sub("www"), to: "https://acme.dev" });`),
     {
       // A redirect for the same name made in the dashboard: only the first would ever run.
       files: acme(`${www}
-new RedirectRule("www", { from: zone.sub("www"), to: "https://acme.dev" });`),
+new RedirectRule("www", { zone, subdomain: "www", to: "https://acme.dev" });`),
       routes: {
         "GET /zones": zones(),
         [`GET /zones/${zoneId}/dns_records`]: ok([]),

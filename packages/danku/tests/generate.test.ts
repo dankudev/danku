@@ -9,9 +9,9 @@ import { compatibilityDate } from "../src/resources/cloudflare/worker.ts";
 import { type Run, spawnRun } from "../src/run.ts";
 import { acme, cleanUp, copy, danku, project } from "./project.ts";
 
-const DEPLOY_TS = `const db = new D1("db");
+const DEPLOY_TS = `const db = new D1("db", { migrations: "apps/web/src/lib/server/db/migrations" });
 new Worker("web", { app: "apps/web", bindings: { DB: db } });
-new Worker("admin", { app: "apps/admin", domain: new Zone("acme.dev").sub("admin") });`;
+new Worker("admin", { app: "apps/admin", zone: new Zone("acme.dev"), subdomain: "admin", bindings: { DB: db } });`;
 
 /** Two SvelteKit apps on the Cloudflare adapter, one as a dependency and one as a devDependency. */
 const files = {
@@ -32,9 +32,13 @@ let run: ReturnType<typeof vi.fn<Run>>;
 let fetch: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
-  // Stands in for `vp exec wrangler types`, which writes the types next to wrangler.jsonc.
+  // Stands in for `vp exec wrangler types` after a build, which writes the types next to
+  // wrangler.jsonc.
   run = vi.fn<Run>(async (_command, _args, cwd) => {
-    await writeFile(join(cwd, "worker-configuration.d.ts"), "interface Env {}\n");
+    await writeFile(
+      join(cwd, "worker-configuration.d.ts"),
+      `declare namespace Cloudflare {\n\tinterface GlobalProps {\n\t\tmainModule: typeof import("./.svelte-kit/cloudflare/_worker");\n\t}\n}\ninterface Env {}\n`,
+    );
   });
   // generate is offline: any network call fails the test.
   fetch = vi.spyOn(globalThis, "fetch");
@@ -70,8 +74,6 @@ test("writes each Worker's wrangler.jsonc and its types", async () => {
   "compatibility_flags": [
     "nodejs_compat"
   ],
-  "workers_dev": true,
-  "preview_urls": false,
   "assets": {
     "binding": "ASSETS",
     "directory": ".svelte-kit/cloudflare"
@@ -79,23 +81,36 @@ test("writes each Worker's wrangler.jsonc and its types", async () => {
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "acme-db"
+      "database_name": "acme-db",
+      "migrations_dir": "src/lib/server/db/migrations"
     }
   ]
 }
 `,
   );
-  // A Worker on a domain is served there only.
+  // A Worker on a domain is served there only, which is wrangler's default with a route; its local
+  // preview keeps its own address instead of being rewritten to the domain. The migrations folder
+  // is relative to each app that binds the database.
   expect(await config(dir, "apps/admin")).toMatchObject({
     name: "acme-admin",
-    workers_dev: false,
     routes: [{ pattern: "admin.acme.dev", custom_domain: true }],
-    d1_databases: [],
+    dev: { host: "localhost:4173" },
+    d1_databases: [
+      {
+        binding: "DB",
+        database_name: "acme-db",
+        migrations_dir: "../web/src/lib/server/db/migrations",
+      },
+    ],
   });
   expect(run.mock.calls).toEqual([
     [...types, join(dir, "apps/web")],
     [...types, join(dir, "apps/admin")],
   ]);
+  // Without the build's types, which only type `ctx.exports` and break type checking.
+  expect(await readFile(join(dir, "apps/web/worker-configuration.d.ts"), "utf8")).toBe(
+    "declare namespace Cloudflare {\n\tinterface GlobalProps {\n\t}\n}\ninterface Env {}\n",
+  );
 });
 
 test("a rerun only redoes what changed", async () => {

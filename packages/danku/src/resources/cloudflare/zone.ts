@@ -7,13 +7,28 @@ const label = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 /** One DNS name label: as above, plus underscores, which records such as `_dmarc` use. */
 const recordLabel = /^[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?$/;
 
-/**
- * A name inside a zone, e.g. `zone.sub("www")`; what a Worker's or DNS record's `domain` takes.
- * Workers need a hostname (no underscores); DNS records may also use names like `_dmarc`.
- */
-export interface Subdomain {
+/** Where a Worker, DNS record or redirect is: a zone's own name, or a subdomain in it. */
+export interface InZone {
   zone: Zone;
-  hostname: string;
+  /** A name in the zone: `"www"` is www.example.com. Without it, the zone's own name. */
+  subdomain?: string;
+}
+
+/**
+ * The hostname of something in a zone. Its subdomain must be a website's hostname, or with `dns`
+ * any DNS name, which may also use underscores (`_dmarc`). `resource` labels the error.
+ */
+export function hostnameIn({ zone, subdomain }: InZone, resource: string, dns = false): string {
+  if (subdomain === undefined) return zone.name;
+  const hostname = `${subdomain}.${zone.name}`;
+  if (!subdomain.split(".").every((it) => (dns ? recordLabel : label).test(it))) {
+    throw new CliError(
+      dns
+        ? `${resource}: "${subdomain}" isn't a valid subdomain`
+        : `${resource}: ${hostname} can't serve a website; hostnames use letters, digits and dashes`,
+    );
+  }
+  return hostname;
 }
 
 /**
@@ -55,14 +70,6 @@ export class Zone extends Resource<Record<string, never>, { status?: string }> {
   /** The zone's name is its domain, the same in every project. */
   override cloudName(): string {
     return this.name;
-  }
-
-  /** A name in this zone: `zone.sub("www")` is www.example.com. */
-  sub(name: string): Subdomain {
-    if (!name.split(".").every((it) => recordLabel.test(it))) {
-      throw new CliError(`Zone "${this.name}": "${name}" isn't a valid subdomain`);
-    }
-    return { zone: this, hostname: `${name}.${this.name}` };
   }
 
   // Adopting and updating only write danku's tags; the zone's records and settings stay as they are.

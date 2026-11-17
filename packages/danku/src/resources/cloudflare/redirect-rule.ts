@@ -3,15 +3,14 @@ import { resources } from "../resource.ts";
 import { DnsRecord } from "./dns-record.ts";
 import { Worker } from "./worker.ts";
 import { type Rule, ZoneRule } from "./zone-rule.ts";
-import { type Subdomain, Zone } from "./zone.ts";
+import { hostnameIn, type InZone, type Zone } from "./zone.ts";
 
-/** What deploy.ts sets on a redirect. */
-export interface RedirectRuleInputs {
-  /**
-   * The name it redirects: a zone (`zone`, example.com) or a name in it (`zone.sub("www")`).
-   * Cloudflare redirects only proxied names, so deploy.ts also needs a proxied DNS record for it.
-   */
-  from: Zone | Subdomain;
+/**
+ * What deploy.ts sets on a redirect. The name it redirects: `zone` (example.com), or `subdomain` in
+ * it (`"www"`, www.example.com). Cloudflare redirects only proxied names, so deploy.ts also needs a
+ * proxied DNS record for it.
+ */
+export interface RedirectRuleInputs extends InZone {
   /** Where visitors go: an origin such as `https://example.com`. The path and query are kept. */
   to: string;
 }
@@ -53,13 +52,11 @@ export class RedirectRule extends ZoneRule<RedirectRuleInputs> {
   }
 
   zone(): Zone {
-    const { from } = this.inputs;
-    return from instanceof Zone ? from : from.zone;
+    return this.inputs.zone;
   }
 
   hostname(): string {
-    const { from } = this.inputs;
-    return from instanceof Zone ? from.name : from.hostname;
+    return hostnameIn(this.inputs, `RedirectRule "${this.name}"`);
   }
 
   /** Where it sends visitors, printed with its plan line. */
@@ -90,7 +87,7 @@ export class RedirectRule extends ZoneRule<RedirectRuleInputs> {
     );
     if (!proxied) {
       throw new CliError(
-        `${label}: Cloudflare redirects only proxied names; declare one for ${hostname}, e.g. new DnsRecord("${this.name}", { domain: …, type: "AAAA", content: "100::", proxied: true })`,
+        `${label}: Cloudflare redirects only proxied names; declare one for ${hostname}, e.g. new DnsRecord("${this.name}", { zone, ${this.inputs.subdomain === undefined ? "" : `subdomain: "${this.inputs.subdomain}", `}type: "AAAA", content: "100::", proxied: true })`,
       );
     }
   }

@@ -4,11 +4,10 @@ import { CliError } from "../../error.ts";
 import { type Owner, Resource, resources } from "../resource.ts";
 import { cloudflare, listTagged, listZones, retag, tag } from "./api.ts";
 import { Worker } from "./worker.ts";
-import { type Subdomain, Zone } from "./zone.ts";
+import { hostnameIn, type InZone, type Zone } from "./zone.ts";
 
-interface Common {
-  /** Where the record lives: the zone itself (`zone`) or a name in it (`zone.sub("_dmarc")`). */
-  domain: Zone | Subdomain;
+/** Where the record lives: `zone` itself, or `subdomain` in it, which may be a DNS name like `_dmarc`. */
+interface Common extends InZone {
   /** The value: an address, a hostname, or text (TXT, written without quotes). */
   content: string;
 }
@@ -122,6 +121,7 @@ export class DnsRecord extends Resource<DnsRecordInputs, Outputs> {
   constructor(name: string, inputs: DnsRecordInputs) {
     super(name, inputs);
     const label = `DnsRecord "${name}"`;
+    this.hostname();
     const { type, content } = inputs;
     const problem =
       type === "A"
@@ -148,13 +148,11 @@ export class DnsRecord extends Resource<DnsRecordInputs, Outputs> {
   }
 
   zone(): Zone {
-    const { domain } = this.inputs;
-    return domain instanceof Zone ? domain : domain.zone;
+    return this.inputs.zone;
   }
 
   hostname(): string {
-    const { domain } = this.inputs;
-    return domain instanceof Zone ? domain.name : domain.hostname;
+    return hostnameIn(this.inputs, `DnsRecord "${this.name}"`, true);
   }
 
   /** The same for every project: the zone decides the name. */

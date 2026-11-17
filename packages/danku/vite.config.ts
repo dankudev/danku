@@ -4,10 +4,11 @@ import { defineConfig } from "vite-plus";
 
 export default defineConfig({
   pack: {
-    // The CLI, and one import path per provider for deploy.ts files.
+    // The CLI, one import path per provider for deploy.ts files, and one for apps' vite.config.ts.
     entry: {
       index: "src/index.ts",
       "deploy/cloudflare": "src/resources/cloudflare/index.ts",
+      vite: "src/vite.ts",
     },
     // TypeScript 7 makes tsgo the default declaration generator.
     dts: true,

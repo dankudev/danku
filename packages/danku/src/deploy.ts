@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { CliError } from "./error.ts";
-import { loadProject } from "./project.ts";
+import { isProduction, loadProject } from "./project.ts";
 import { D1 } from "./resources/cloudflare/d1.ts";
 import { DnsRecord } from "./resources/cloudflare/dns-record.ts";
 import { RedirectRule } from "./resources/cloudflare/redirect-rule.ts";
@@ -31,9 +31,8 @@ const short = (name: string) => (name.length > 80 ? `${name.slice(0, 79)}…` : 
 export async function deploy(run: Run): Promise<void> {
   const { root, project } = await loadProject();
 
-  // CI deploys production. Anywhere else is dev, which applies only kinds local tools can't
-  // provide, so a laptop needs no Cloudflare token.
-  const production = !["", "0", "false"].includes(process.env.CI ?? "");
+  // Dev applies only kinds local tools can't provide, so a laptop needs no Cloudflare token.
+  const production = isProduction();
   const active = kinds.filter((kind) => production || !kind.ciOnly);
   const declared = resources.filter((resource) => active.some((kind) => resource instanceof kind));
 

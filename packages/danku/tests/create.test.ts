@@ -4,20 +4,23 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 
+import pkg from "../package.json" with { type: "json" };
 import { CliError } from "../src/error.ts";
 import { main } from "../src/index.ts";
 import type { Run } from "../src/run.ts";
 
-/** The `check` script sv generates. */
-const SV_CHECK =
-  "wrangler types --check && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json";
+/** The app's scripts once @dankudev/sv has run and `vp create` converted them to Vite+. */
+const APP_SCRIPTS = {
+  dev: "vp dev",
+  build: "vp build",
+  prepare: "danku generate && svelte-kit sync",
+  check:
+    "danku generate && svelte-kit sync && vp check --deny-warnings && svelte-check --tsconfig ./tsconfig.json",
+};
 
-/** The `build` script sv generates, after `vp create` converts it to Vite+. */
-const SV_BUILD = "wrangler types --check && vp build";
-
-/** The imports `vp create svelte` leaves in apps/web/vite.config.ts. */
+/** The imports `vp create svelte` leaves in apps/web/vite.config.ts (Vite+ 1.7 rewrites them). */
 const VITE_CONFIG = `import { sveltekit } from "@sveltejs/kit/vite";
-import { defineConfig } from "vite";
+import { defineConfig } from "vite-plus";
 import { lazyPlugins } from "vite-plus";
 
 export default defineConfig({ plugins: lazyPlugins(() => [sveltekit()]) });
@@ -78,10 +81,6 @@ async function writeTemplate(directory: string) {
     "editor.codeActionsOnSave": { "source.fixAll.oxc": "explicit" },
   });
   await writeFile(
-    join(directory, "vite.config.ts"),
-    'import { defineConfig } from "vite-plus";\n\nexport default defineConfig({\n  fmt: {},\n});\n',
-  );
-  await writeFile(
     join(directory, "pnpm-workspace.yaml"),
     "packages:\n  - apps/*\nallowBuilds:\n  sharp: true\n  workerd: true\n",
   );
@@ -94,14 +93,8 @@ async function writeApp(app: string) {
   await writeFile(join(app, "vite.config.ts"), VITE_CONFIG);
   await writeJson(join(app, "package.json"), {
     name: "web",
-    scripts: {
-      dev: "vp dev",
-      build: SV_BUILD,
-      prepare: "svelte-kit sync || echo ''",
-      check: SV_CHECK,
-      gen: "wrangler types",
-    },
-    imports: { "#lib": "./src/lib/index.js", "#lib/*": "./src/lib/*" },
+    scripts: APP_SCRIPTS,
+    imports: { "#lib/*": "./src/lib/*" },
     devDependencies: { "@types/node": "^24", typescript: "^6.0.3", wrangler: "^4.97.0" },
   });
   await writeFile(join(app, ".gitignore"), "node_modules\n.wrangler\n");
@@ -117,7 +110,6 @@ async function writeApp(app: string) {
     "editor.formatOnSave": false,
   });
   await writeFile(join(app, ".npmrc"), "engine-strict=true\n");
-  await writeFile(join(app, "src", "lib", "index.ts"), "// place files you want to import\n");
 }
 
 const project = () => join(dir, "my-app");
@@ -158,7 +150,7 @@ const MONOREPO = [
 
 const SVELTE = [
   "create",
-  "svelte@1.1.1",
+  "svelte@1.3.0",
   "--no-interactive",
   "--",
   "web",
@@ -166,12 +158,15 @@ const SVELTE = [
   "minimal",
   "--types",
   "ts",
+  "--no-download-check",
   "--add",
+  "drizzle=database:d1",
   "enhanced-img",
   "experimental=features:async,remoteFunctions",
   "mdsvex",
   "sveltekit-adapter=adapter:cloudflare+cfTarget:workers",
   "tailwindcss=plugins:typography,forms",
+  `@dankudev/sv@${pkg.version}`,
 ];
 
 test("creates the monorepo, adds and adapts the SvelteKit app, and installs", async () => {
@@ -198,36 +193,23 @@ test("creates the monorepo, adds and adapts the SvelteKit app, and installs", as
   });
   expect(await readdir(join(project(), "apps"))).toEqual(["web"]);
   expect(await readdir(project())).not.toContain("packages");
-  expect(await readFile(join(project(), "vite.config.ts"), "utf8")).toContain(
-    "fmt: { svelte: {}, sortImports: true }",
-  );
+  // engineStrict only: sv's drizzle add-on approves esbuild, in the real run.
   expect(await readFile(join(project(), "pnpm-workspace.yaml"), "utf8")).toBe(
-    "packages:\n  - apps/*\nallowBuilds:\n  esbuild: true\n  sharp: true\n  workerd: true\nengineStrict: true\n",
+    "packages:\n  - apps/*\nallowBuilds:\n  sharp: true\n  workerd: true\nengineStrict: true\n",
   );
 
-  // App: Vite+ config, scripts, catalog, Worker setup.
-  expect(await readFile(join(app(), "vite.config.ts"), "utf8")).toBe(
-    VITE_CONFIG.replace('from "vite";', 'from "vite-plus";'),
-  );
+  // App: the catalog; vp's Vite+ config, @dankudev/sv's scripts and sv's wrangler.jsonc (which
+  // `danku generate` replaces) left as they are.
+  expect(await readFile(join(app(), "vite.config.ts"), "utf8")).toBe(VITE_CONFIG);
   expect(await readJson(join(app(), "package.json"))).toEqual({
     name: "web",
-    scripts: {
-      dev: "vp dev",
-      build: "vp build",
-      prepare: "svelte-kit sync && wrangler types || echo ''",
-      check:
-        "wrangler types && svelte-kit sync && vp check --deny-warnings && svelte-check --tsconfig ./tsconfig.json",
-    },
-    // No barrel file, so only the `#lib/*` entry stays.
+    scripts: APP_SCRIPTS,
     imports: { "#lib/*": "./src/lib/*" },
     // typescript stays on sv's 6.x: svelte-kit sync needs its JS API.
     devDependencies: { "@types/node": "catalog:", typescript: "^6.0.3", wrangler: "^4.97.0" },
   });
-  expect(await readFile(join(app(), ".gitignore"), "utf8")).toBe(
-    "node_modules\n.wrangler\n\n# Worker types, generated by the prepare and check scripts\nworker-configuration.d.ts\n",
-  );
   expect(await readFile(join(app(), "wrangler.jsonc"), "utf8")).toBe(
-    '{\n  "name": "my-app-web",\n  "compatibility_flags": ["nodejs_compat"],\n}\n',
+    '{\n  "name": "web",\n  "compatibility_flags": ["nodejs_als"],\n}\n',
   );
 
   // Editor settings: merged into the root (the root setting wins), lint fixes on every save, the
@@ -254,28 +236,20 @@ test("creates the monorepo, adds and adapts the SvelteKit app, and installs", as
     "vite.config.ts",
     "wrangler.jsonc",
   ]);
-  expect(await readdir(join(app(), "src", "lib"))).toEqual([]);
 });
 
-test("accepts an app without .vscode or catalog dependencies", async () => {
-  const { run } = fakeVp({
-    app: async () => {
-      await rm(join(app(), ".vscode"), { recursive: true });
-      const pkg = await readJson(join(app(), "package.json"));
-      delete pkg.devDependencies["@types/node"];
-      await writeJson(join(app(), "package.json"), pkg);
-    },
-  });
+test("--domain goes to @dankudev/sv, which serves the app there", async () => {
+  const { run } = fakeVp();
 
-  expect(await create(["my-app", "saas"], run)).toEqual({ exitCode: 0, stderr: "" });
-
-  expect(await readJson(join(project(), ".vscode", "extensions.json"))).toEqual({
-    recommendations: ["VoidZero.vite-plus-extension-pack"],
+  expect(await create(["my-app", "saas", "--domain", "example.com"], run)).toEqual({
+    exitCode: 0,
+    stderr: "",
   });
-  expect((await readJson(join(app(), "package.json"))).devDependencies).toEqual({
-    typescript: "^6.0.3",
-    wrangler: "^4.97.0",
-  });
+  expect(run.mock.calls[1]).toEqual([
+    "vp",
+    [...SVELTE.slice(0, -1), `@dankudev/sv@${pkg.version}=domain:example.com`],
+    project(),
+  ]);
 });
 
 test("bad arguments fail without running vp", async () => {
@@ -289,6 +263,16 @@ test("bad arguments fail without running vp", async () => {
     ]),
     [["my-app", "blog"], "Allowed choices are localbusiness, saas."],
     [["my-app", "saas", "--force"], "unknown option '--force'"],
+    ...["Example.com", "https://example.com", "example.com/", "example"].map(
+      (domain): [string[], string] => [
+        ["my-app", "saas", "--domain", domain],
+        `argument '${domain}' is invalid. Use a lowercase domain name, e.g. example.com.`,
+      ],
+    ),
+    [
+      ["my-app", "saas", "--domain", "www.example.com"],
+      "argument 'www.example.com' is invalid. Use the domain itself, without www.",
+    ],
   ];
   const run = vi.fn<Run>();
 
@@ -325,7 +309,7 @@ test("a taken target fails without running vp", async () => {
 
 test("a failing vp step stops the run before installing", async () => {
   // The monorepo step fails, then (in a fresh folder) the SvelteKit step.
-  for (const failing of ["vite:monorepo", "svelte@1.1.1"]) {
+  for (const failing of ["vite:monorepo", "svelte@1.3.0"]) {
     await rm(project(), { recursive: true, force: true });
     const { run } = fakeVp();
     const fake = run.getMockImplementation()!;
@@ -343,15 +327,25 @@ test("a failing vp step stops the run before installing", async () => {
 });
 
 test("output a newer vp or sv changed fails with the file and the text it expected", async () => {
-  // One app file and one template file; every other edit is checked the same way.
+  // A sample of app and template edits and deletes; every other edit is checked the same way.
   const cases: [Parameters<typeof fakeVp>[0], () => string][] = [
     [
-      { app: () => writeFile(join(app(), "vite.config.ts"), "export default {};\n") },
-      () => `${join(app(), "vite.config.ts")}: expected 'import { defineConfig } from "vite";'`,
+      { template: () => rm(join(project(), "apps", "website"), { recursive: true }) },
+      () => `${join(project(), "apps", "website")}: expected vp to generate it`,
     ],
     [
-      { template: () => writeFile(join(project(), "pnpm-workspace.yaml"), "packages: []\n") },
-      () => `${join(project(), "pnpm-workspace.yaml")}: expected 'allowBuilds:'`,
+      {
+        template: () =>
+          writeFile(
+            join(project(), "pnpm-workspace.yaml"),
+            "packages:\n  - apps/*\nallowBuilds:\n  sharp: true\nengineStrict: true\n",
+          ),
+      },
+      () => `${join(project(), "pnpm-workspace.yaml")}: expected no 'engineStrict'`,
+    ],
+    [
+      { app: () => rm(join(app(), ".npmrc")) },
+      () => `${join(app(), ".npmrc")}: expected sv to generate it`,
     ],
   ];
 

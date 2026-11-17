@@ -60,8 +60,14 @@ export async function generate(run: Run): Promise<void> {
       console.log(`wrote ${worker.inputs.app}/wrangler.jsonc`);
     }
     // The slow part: only when the config changed or the types were never generated.
-    if (changed || !existsSync(join(app, "worker-configuration.d.ts"))) {
+    const types = join(app, "worker-configuration.d.ts");
+    if (changed || !existsSync(types)) {
       await run("vp", ["exec", "wrangler", "types"], app);
+      // Once the app is built, wrangler also types `ctx.exports` from the built _worker.js, which
+      // pulls SvelteKit's compiled server code into type checking (and fails it). Its only export is
+      // the fetch handler, so the line goes: the types are then the same before and after a build.
+      const content = await readFile(types, "utf8");
+      await writeFile(types, content.replace(/^\s*mainModule: typeof import\(.*\);\r?\n/m, ""));
     }
   }
 }
