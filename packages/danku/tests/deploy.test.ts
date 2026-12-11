@@ -221,9 +221,15 @@ const workerTag = "0f5a2b9c4d6e8f1a3b5c7d9e0f2a4b6c";
 const workersDev = "https://acme-web.acme-team.workers.dev";
 const web =
   'const db = new D1("db");\nnew Worker("web", { app: "apps/web", bindings: { DB: db } });';
+const webPackage = {
+  "apps/web/package.json": JSON.stringify({
+    devDependencies: { "@sveltejs/adapter-cloudflare": "^8.0.1" },
+  }),
+};
 /** The project with apps/web already built, as CI builds it before deploying. */
 const built = (body: string) => ({
   ...acme(body),
+  ...webPackage,
   "apps/web/.svelte-kit/cloudflare/_worker.js": "export default {};",
   "apps/web/.svelte-kit/cloudflare/_app/start.js": "start();",
   "apps/web/.svelte-kit/cloudflare-tmp/server.js": "export const server = {};",
@@ -1051,9 +1057,25 @@ new RedirectRule("b", { zone, subdomain: "www", to: "https://acme.com" });`),
       message: () => 'RedirectRule "b" redirects the same name as RedirectRule "a"',
     },
     {
-      files: acme(web),
+      files: acme(`const zone = new Zone("acme.dev");
+new Worker("a", { app: "apps/a", zone, subdomain: "app" });
+new Worker("b", { app: "apps/b", zone, subdomain: "app" });`),
+      message: () => 'Worker "b" is served on the same domain as Worker "a"',
+    },
+    {
+      files: { ...acme(web), ...webPackage },
       message: () =>
         'Worker "web": apps/web/.svelte-kit/cloudflare was not found; build the app before deploying',
+    },
+    {
+      files: {
+        ...acme('new Worker("client", { app: "apps/client" });'),
+        "apps/client/package.json": JSON.stringify({
+          devDependencies: { "@sveltejs/adapter-static": "^3.0.10" },
+        }),
+      },
+      message: () =>
+        'Worker "client": apps/client/build was not found; build the app before deploying',
     },
     {
       files: acme('new D1("db");'),

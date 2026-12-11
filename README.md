@@ -25,9 +25,11 @@ vp run -r build
 **2. Create a test project** next to this repo, e.g. in `S:\Programming`. It needs `vp` and `pnpm` installed, like any `danku create` run, and refuses to run inside this repo.
 
 ```bash
-node DANKU/danku/packages/danku/bin/danku.mjs create danku-test saas
+node DANKU/danku/packages/danku/bin/danku.mjs create danku-test example.com
 cd danku-test
 ```
+
+Any domain works here: step 4 replaces the `danku/deploy.ts` it writes.
 
 The root `package.json` `name` becomes the project name in every cloud name (`danku-test-db`), so it must be lowercase letters, digits and dashes.
 

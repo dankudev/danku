@@ -9,11 +9,16 @@ import { compatibilityDate } from "../src/resources/cloudflare/worker.ts";
 import { type Run, spawnRun } from "../src/run.ts";
 import { acme, cleanUp, copy, danku, project } from "./project.ts";
 
-const DEPLOY_TS = `const db = new D1("db", { migrations: "apps/web/src/lib/server/db/migrations" });
+const DEPLOY_TS = `const zone = new Zone("acme.dev");
+const db = new D1("db", { migrations: "apps/web/src/lib/server/db/migrations" });
 new Worker("web", { app: "apps/web", bindings: { DB: db } });
-new Worker("admin", { app: "apps/admin", zone: new Zone("acme.dev"), subdomain: "admin", bindings: { DB: db } });`;
+new Worker("admin", { app: "apps/admin", zone, subdomain: "admin", bindings: { DB: db } });
+new Worker("client", { app: "apps/client", zone, subdomain: "app" });`;
 
-/** Two SvelteKit apps on the Cloudflare adapter, one as a dependency and one as a devDependency. */
+/**
+ * Two SvelteKit apps on the Cloudflare adapter, one as a dependency and one as a devDependency, and
+ * a static one, whose universal load files are fine.
+ */
 const files = {
   ...acme(DEPLOY_TS),
   "apps/web/package.json": JSON.stringify({
@@ -22,6 +27,11 @@ const files = {
   "apps/admin/package.json": JSON.stringify({
     dependencies: { "@sveltejs/adapter-cloudflare": "^8.0.1" },
   }),
+  "apps/client/package.json": JSON.stringify({
+    devDependencies: { "@sveltejs/adapter-static": "^3.0.10" },
+  }),
+  "apps/client/src/routes/+layout.ts": "export const ssr = false;",
+  "apps/client/src/routes/+page.svelte": "",
 };
 
 const without = (path: string) =>
@@ -60,7 +70,8 @@ test("writes each Worker's wrangler.jsonc and its types", async () => {
 
   expect(await danku(["generate"], run)).toEqual({
     exitCode: 0,
-    stdout: "wrote apps/web/wrangler.jsonc\nwrote apps/admin/wrangler.jsonc",
+    stdout:
+      "wrote apps/web/wrangler.jsonc\nwrote apps/admin/wrangler.jsonc\nwrote apps/client/wrangler.jsonc",
     stderr: "",
   });
 
@@ -102,6 +113,14 @@ test("writes each Worker's wrangler.jsonc and its types", async () => {
         migrations_dir: "../web/src/lib/server/db/migrations",
       },
     ],
+  });
+  // A static app is files only: no code to type, and the fallback page for any path without a file.
+  expect(await config(dir, "apps/client")).toEqual({
+    $schema: "./node_modules/wrangler/config-schema.json",
+    name: "acme-client",
+    compatibility_date: compatibilityDate,
+    routes: [{ pattern: "app.acme.dev", custom_domain: true }],
+    assets: { directory: "build", not_found_handling: "single-page-application" },
   });
   expect(run.mock.calls).toEqual([
     [...types, join(dir, "apps/web")],
@@ -168,7 +187,22 @@ test("a broken setup stops before writing anything", async () => {
     },
     {
       files: { ...files, "apps/admin/package.json": JSON.stringify({ dependencies: {} }) },
-      message: () => 'Worker "admin": apps/admin must use @sveltejs/adapter-cloudflare',
+      message: () =>
+        'Worker "admin": apps/admin must use @sveltejs/adapter-cloudflare, or @sveltejs/adapter-static for a static app',
+    },
+    // A static app's build accepts these, and they never run.
+    {
+      files: {
+        ...files,
+        ...acme(DEPLOY_TS.replace('subdomain: "app"', 'subdomain: "app", bindings: { DB: db }')),
+      },
+      message: () =>
+        'Worker "client": apps/client is a static app (adapter-static), with no server to use bindings; remove them, or build it with adapter-cloudflare',
+    },
+    {
+      files: { ...files, "apps/client/src/routes/api/+server.ts": "" },
+      message: () =>
+        'Worker "client": apps/client/src/routes/api/+server.ts never runs in a static app (adapter-static); remove it, or build apps/client with adapter-cloudflare',
     },
     // Project loading is shared with `danku deploy`, whose tests cover its other errors.
     {

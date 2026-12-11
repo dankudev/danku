@@ -1,15 +1,14 @@
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 
 import { add, type AddonMap, create, officialAddons } from "sv";
-import vitePlus from "vite-plus/package.json" with { type: "json" };
 import { expect } from "vite-plus/test";
 
 import addonPkg from "../package.json" with { type: "json" };
 import addon from "../src/index.ts";
-import { setupTest } from "./setup/suite.ts";
+import { preAdd, setupTest } from "./setup/suite.ts";
 
 // The add-ons `danku create` runs before this one; it replaces some of what they write.
 const { drizzle, tailwindcss, "sveltekit-adapter": sveltekitAdapter } = officialAddons;
@@ -17,16 +16,9 @@ const { drizzle, tailwindcss, "sveltekit-adapter": sveltekitAdapter } = official
 const { test, testCases } = setupTest(
   { sveltekitAdapter, drizzle, tailwindcss, addon },
   {
+    // sv/testing adds the apps one by one, in this order: the first app's domain becomes the zone,
+    // and the next app is served on a subdomain of it.
     kinds: [
-      {
-        type: "cloudflare",
-        options: {
-          "sveltekit-adapter": { adapter: "cloudflare", cfTarget: "workers" },
-          drizzle: { database: "d1" },
-          tailwindcss: { plugins: ["typography", "forms"] },
-          [addon.id]: {},
-        },
-      },
       {
         type: "domain",
         options: {
@@ -36,48 +28,26 @@ const { test, testCases } = setupTest(
           [addon.id]: { domain: "example.com" },
         },
       },
+      {
+        type: "subdomain",
+        options: {
+          "sveltekit-adapter": { adapter: "cloudflare", cfTarget: "workers" },
+          drizzle: { database: "d1" },
+          tailwindcss: { plugins: ["typography", "forms"] },
+          [addon.id]: { domain: "admin.example.com" },
+        },
+      },
     ],
-    // One app with a domain: two apps can't declare the same zone.
-    filter: ({ kind, variant }) =>
-      kind.type === "domain" ? variant === "kit-ts" : variant.includes("kit"),
+    filter: ({ kind, variant }) => variant === (kind.type === "domain" ? "kit-ts" : "kit-js"),
     browser: false,
-    // sv/testing installs the test workspace afterwards: the @dankudev/danku the add-on adds
-    // comes from this repo, built, so its `prepare` (`danku generate`) runs for real.
-    preAdd: async ({ addonTestCase, cwd }) => {
-      // The TypeScript app without a domain uses Vite+, like the apps `danku create` makes; the
-      // others don't.
-      if (addonTestCase.kind.type === "cloudflare" && addonTestCase.variant.includes("ts")) {
-        const file = resolve(cwd, "package.json");
-        const app = JSON.parse(await readFile(file, "utf8"));
-        app.devDependencies["vite-plus"] = vitePlus.version;
-        await writeFile(file, JSON.stringify(app, null, 2));
-      }
-      const workspaceFile = resolve(cwd, "..", "pnpm-workspace.yaml");
-      const workspace = await readFile(workspaceFile, "utf8");
-      if (workspace.includes("overrides:")) return;
-      // The first app of this run (sv/testing rewrites the workspace file on every run): the
-      // workspace's deploy.ts and vite.config.ts from an earlier run would otherwise survive.
-      await rm(resolve(cwd, "..", "danku"), { recursive: true, force: true });
-      // As `vp create vite:monorepo` writes it.
-      await writeFile(
-        resolve(cwd, "..", "vite.config.ts"),
-        'import { defineConfig } from "vite-plus";\n\nexport default defineConfig({\n  fmt: {},\n});\n',
-      );
-      const danku = resolve(import.meta.dirname, "..", "..", "danku")
-        .split("\\")
-        .join("/");
-      await writeFile(
-        workspaceFile,
-        `${workspace}\noverrides:\n  "@dankudev/danku": "link:${danku}"\n`,
-      );
-    },
+    preAdd: preAdd(),
   },
 );
 
 test.concurrent.for(testCases)("@dankudev/sv $kind.type $variant", async (testCase, ctx) => {
   const cwd = ctx.cwd(testCase);
   const ts = testCase.variant.includes("ts");
-  const vitePlusApp = testCase.kind.type === "cloudflare" && ts;
+  const vitePlusApp = ts;
   const pkg = JSON.parse(await readFile(resolve(cwd, "package.json"), "utf8"));
 
   // Iconify's Tailwind plugin, appended after Tailwind's own lines, all in double quotes, with no
@@ -133,8 +103,7 @@ export default defineConfig({
   );
 
   // sv/testing puts every test app in one workspace, so all share its root's deploy.ts, each
-  // declared once with its own database: the first app's is "db". Only the app given a domain
-  // is served on it.
+  // declared once with its own database, named after its Worker.
   const app = basename(cwd);
   const deployTs = await readFile(resolve(cwd, "..", "danku", "deploy.ts"), "utf8");
   expect(deployTs).toContain(
@@ -147,12 +116,17 @@ export default defineConfig({
     .map((it) => it.slice(0, it.indexOf("});")));
   expect(workers).toHaveLength(1);
   expect(workers[0]).toContain(`migrations: "${app}/src/lib/server/db/migrations"`);
-  // The zone is declared on its own, before the Worker that uses it.
+  // The zone is declared once, named after its domain, before the first app's Worker; the next app
+  // uses it with a subdomain.
+  const hostname = testCase.kind.type === "domain" ? "example.com" : "admin.example.com";
+  expect(deployTs.match(/new Zone\(/g)).toHaveLength(1);
   if (testCase.kind.type === "domain") {
-    expect(deployTs).toContain(`const zone = new Zone("example.com");\n\nnew Worker("${app}", {`);
-    expect(workers[0]).toMatch(/\n\s+zone,\n/);
-  } else expect(workers[0]).not.toContain("zone");
-  expect(deployTs).toContain('new D1("db"');
+    expect(deployTs).toContain(
+      `const exampleCom = new Zone("example.com");\n\nnew Worker("${app}", {`,
+    );
+    expect(workers[0]).toMatch(/\n\s+zone: exampleCom,\n\s+bindings:/);
+  } else expect(workers[0]).toMatch(/\n\s+zone: exampleCom,\n\s+subdomain: "admin",\n/);
+  expect(workers[0]).toContain(`new D1("${app}-db"`);
   // danku generate, run by `prepare`, points wrangler at the migrations and the domain.
   const wrangler = await readFile(resolve(cwd, "wrangler.jsonc"), "utf8");
   const { d1_databases, routes } = JSON.parse(wrangler.slice(wrangler.indexOf("\n")));
@@ -163,21 +137,18 @@ export default defineConfig({
       migrations_dir: "src/lib/server/db/migrations",
     },
   ]);
-  expect(routes).toEqual(
-    testCase.kind.type === "domain" ? [{ pattern: "example.com", custom_domain: true }] : undefined,
-  );
+  expect(routes).toEqual([{ pattern: hostname, custom_domain: true }]);
 
   // Kit gets the app's address from deploy.ts for prerendered pages, and root-relative assets.
   const viteConfig = await readFile(resolve(cwd, `vite.config.${ext}`), "utf8");
   expect(viteConfig).toContain("import { origin } from '@dankudev/danku/vite';");
   expect(viteConfig).toContain(
-    "\n// Where a build is served: in CI, the domain in danku/deploy.ts; locally, preview's localhost:4173.\nconst appOrigin = await origin(import.meta.dirname);\n",
+    "\n// Where a build is served: in CI, the app's domain in danku/deploy.ts; locally, preview's localhost:4173.\nconst appOrigin = await origin(import.meta.dirname);\n",
   );
   expect(viteConfig).toContain("paths: { origin: appOrigin, relative: false }");
 
   // SEO: every page is prerendered, typed to return its title and description, which the layout
-  // requires and puts in its head. URLs in it, and robots.txt's sitemap, need a domain.
-  const domain = testCase.kind.type === "domain";
+  // requires and puts in its head with absolute URLs; robots.txt and the sitemap are routes.
   expect(await readFile(resolve(cwd, `src/routes/+layout.${ext}`), "utf8")).toContain(
     "\nexport const prerender = true;\n",
   );
@@ -200,15 +171,14 @@ export default defineConfig({
   ]) {
     expect(layout).toContain(tag);
   }
-  expect(layout.includes('rel="canonical"')).toBe(domain);
+  expect(layout).toContain('rel="canonical"');
   // Commented out: the build fails on a link to a missing static/og.png.
-  expect(layout.includes('<!-- <meta property="og:image"')).toBe(domain);
-  expect(existsSync(resolve(cwd, "static/robots.txt"))).toBe(!domain);
+  expect(layout).toContain('<!-- <meta property="og:image"');
+  expect(existsSync(resolve(cwd, "static/robots.txt"))).toBe(false);
   for (const route of ["robots.txt", "sitemap.xml"]) {
-    const file = resolve(cwd, `src/routes/${route}/+server.${ext}`);
-    expect(existsSync(file)).toBe(domain);
-    if (domain)
-      expect(await readFile(file, "utf8")).toContain("\nexport const prerender = true;\n");
+    expect(await readFile(resolve(cwd, `src/routes/${route}/+server.${ext}`), "utf8")).toContain(
+      "\nexport const prerender = true;\n",
+    );
   }
   // The root's formatter config, which only the Vite+ app edits: .svelte files formatted, imports
   // sorted, and drizzle-kit's own files left as it writes them.
@@ -234,19 +204,33 @@ export default defineConfig({
   expect(pkg.imports?.["#lib"]).toBeUndefined();
 });
 
-test("without the Cloudflare adapter or Drizzle on D1, the add-on cancels", async () => {
+test("without its adapter, Drizzle on D1 or a domain, the add-on cancels", async () => {
   // sv's cancel() only warns and `sv create` still succeeds, so the reason is checked here.
-  const cases: { addons: AddonMap; reason: string }[] = [
+  const cases: { addons: AddonMap; spa?: boolean; domain: string; reason: string }[] = [
     {
       addons: { drizzle, tailwindcss, addon },
+      domain: "example.com",
       reason: "Requires @sveltejs/adapter-cloudflare: add sveltekit-adapter=adapter:cloudflare",
     },
     {
+      addons: { tailwindcss, addon },
+      spa: true,
+      domain: "app.example.com",
+      reason: "Requires @sveltejs/adapter-static: add sveltekit-adapter=adapter:static",
+    },
+    {
       addons: { sveltekitAdapter, tailwindcss, addon },
+      domain: "example.com",
       reason: "Requires Drizzle on Cloudflare D1: add drizzle=database:d1",
     },
+    // sv's prompt asks again on an empty answer; given any other way, it reaches the add-on.
+    {
+      addons: { sveltekitAdapter, drizzle, tailwindcss, addon },
+      domain: "",
+      reason: "Requires the app's domain: add @dankudev/sv=domain:example.com",
+    },
   ];
-  for (const { addons, reason } of cases) {
+  for (const { addons, spa = false, domain, reason } of cases) {
     const cwd = await mkdtemp(join(tmpdir(), "dankudev-sv-"));
     create({ cwd, name: "app", template: "minimal", types: "typescript" });
     const { status } = await add({
@@ -255,7 +239,7 @@ test("without the Cloudflare adapter or Drizzle on D1, the add-on cancels", asyn
       options: {
         "sveltekit-adapter": { adapter: "cloudflare", cfTarget: "workers" },
         drizzle: { database: "d1" },
-        [addon.id]: {},
+        [addon.id]: { spa, domain },
       },
       packageManager: "pnpm",
     });

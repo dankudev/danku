@@ -14,8 +14,10 @@ export default defineConfig({
   },
   run: {
     tasks: {
-      // The tests install the add-on's @dankudev/danku from this repo and run its CLI.
-      test: { command: "vp test", dependsOn: ["@dankudev/danku#build"] },
+      // The tests install the add-on's @dankudev/danku from this repo and run its CLI. Never
+      // cached: a cached result proves nothing, and restoring the installed apps' symlinked
+      // node_modules fails on Windows.
+      test: { command: "vp test", dependsOn: ["@dankudev/danku#build"], cache: false },
     },
   },
   test: {

@@ -25,23 +25,26 @@ async function removeGenerated(path: string, tool: string): Promise<void> {
   });
 }
 
-/** The SvelteKit app; inside a monorepo `vp create` places it under `apps/`. */
-const APP_NAME = "web";
+/** The SvelteKit apps; inside a monorepo `vp create` places them under `apps/`. */
+const WEB = "web";
+const CLIENT = "client";
 
 /**
- * `danku create`: a new repository with a Vite+ monorepo and a SvelteKit app on Cloudflare Workers,
- * served on `domain` if given. The arguments are already validated by the command line.
+ * `danku create`: a new repository with a Vite+ monorepo and two SvelteKit apps on Cloudflare
+ * Workers: apps/web, server-rendered, served on `domain`, and apps/client, a single-page app, on
+ * `client`. The arguments are already validated by the command line.
  */
 export async function create(
   project: string,
-  preset: string,
-  domain: string | undefined,
+  domain: string,
+  client: string,
   run: Run,
 ): Promise<void> {
   // Inside an existing workspace, `vp create vite:monorepo` refuses before writing anything.
   const cwd = process.cwd();
   const directory = resolve(cwd, project);
-  const app = join(directory, "apps", APP_NAME);
+  const web = join(directory, "apps", WEB);
+  const apps = [web, join(directory, "apps", CLIENT)];
 
   const entries = await readdir(directory).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return [];
@@ -87,70 +90,87 @@ export async function create(
   rootPackage.engines = { ...rootPackage.engines, node: ">=24.11.0" };
   await writeJson(rootPackageFile, rootPackage);
 
-  // vp passes --no-install to sv, converts the app to Vite+, then installs and formats the workspace.
-  await run(
-    "vp",
-    [
-      "create",
-      "svelte@1.3.0",
-      "--no-interactive",
-      "--",
-      APP_NAME,
-      "--template",
-      "minimal",
-      "--types",
-      "ts",
-      "--no-download-check",
-      "--add",
-      // Also approves wrangler's esbuild install script in the root pnpm-workspace.yaml.
-      "drizzle=database:d1",
-      "enhanced-img",
-      "experimental=features:async,remoteFunctions",
-      "mdsvex",
-      "sveltekit-adapter=adapter:cloudflare+cfTarget:workers",
-      "tailwindcss=plugins:typography,forms",
-      `@dankudev/sv@${pkg.version}${domain ? `=domain:${domain}` : ""}`,
-    ],
-    directory,
-  );
+  // vp passes --no-install to sv, converts each app to Vite+, then installs and formats the
+  // workspace. apps/web goes first: its domain's zone, which @dankudev/sv declares, is the one
+  // apps/client's default domain (app.<domain>) is served in.
+  const svelte = (app: string, addons: string[]) =>
+    run(
+      "vp",
+      [
+        "create",
+        "svelte@1.3.0",
+        "--no-interactive",
+        "--",
+        app,
+        "--template",
+        "minimal",
+        "--types",
+        "ts",
+        "--no-download-check",
+        "--add",
+        ...addons,
+      ],
+      directory,
+    );
+  await svelte(WEB, [
+    // Also approves wrangler's esbuild install script in the root pnpm-workspace.yaml.
+    "drizzle=database:d1",
+    "enhanced-img",
+    "experimental=features:async,remoteFunctions",
+    "mdsvex",
+    "sveltekit-adapter=adapter:cloudflare+cfTarget:workers",
+    "tailwindcss=plugins:typography,forms",
+    // Every option, defaults too: sv asks for any other, even with --no-interactive, and without a
+    // terminal to answer it quits without the app, while vp carries on.
+    `@dankudev/sv@${pkg.version}=spa:no+domain:${domain}`,
+  ]);
+  // No server: no database, remote functions or Markdown pages.
+  await svelte(CLIENT, [
+    "experimental=features:async",
+    "sveltekit-adapter=adapter:static",
+    "tailwindcss=plugins:typography,forms",
+    `@dankudev/sv@${pkg.version}=spa:yes+domain:${client}`,
+  ]);
 
-  // The workspace catalog pins `@types/node` (sv's drizzle add-on adds it) for every package.
-  // `typescript` stays on sv's 6.x: `svelte-kit sync` reads tsconfig through the TypeScript JS
-  // API, which the catalog's TypeScript 7 does not provide yet.
-  const appPackageFile = join(app, "package.json");
-  const appPackage = await readJson<{ devDependencies: Record<string, string> }>(appPackageFile);
-  appPackage.devDependencies["@types/node"] = "catalog:";
-  await writeJson(appPackageFile, appPackage);
+  // The workspace catalog pins `@types/node` (sv's drizzle add-on adds it to apps/web) for every
+  // package. `typescript` stays on sv's 6.x: `svelte-kit sync` reads tsconfig through the
+  // TypeScript JS API, which the catalog's TypeScript 7 does not provide yet.
+  const webPackageFile = join(web, "package.json");
+  const webPackage = await readJson<{ devDependencies: Record<string, string> }>(webPackageFile);
+  webPackage.devDependencies["@types/node"] = "catalog:";
+  await writeJson(webPackageFile, webPackage);
 
-  // VS Code only reads .vscode in the opened folder, so the app's extension recommendations and
+  // VS Code only reads .vscode in the opened folder, so each app's extension recommendations and
   // settings (sv's tailwindcss add-on writes both) move to the monorepo root (root settings win)
   // and the app's .vscode is removed.
   const rootVscode = join(directory, ".vscode");
-  const appVscode = join(app, ".vscode");
   type Extensions = { recommendations: string[] };
   const extensionsFile = join(rootVscode, "extensions.json");
   const extensions = await readJson<Extensions>(extensionsFile);
-  const appExtensions = await readJson<Extensions>(join(appVscode, "extensions.json"));
-  extensions.recommendations = [
-    ...new Set([...extensions.recommendations, ...appExtensions.recommendations]),
-  ];
-  await writeJson(extensionsFile, extensions);
   const settingsFile = join(rootVscode, "settings.json");
   const settings = await readJson<Record<string, unknown>>(settingsFile);
-  const appSettings = await readJson<Record<string, unknown>>(join(appVscode, "settings.json"));
-  for (const [key, value] of Object.entries(appSettings)) settings[key] ??= value;
+  for (const app of apps) {
+    const appVscode = join(app, ".vscode");
+    const appExtensions = await readJson<Extensions>(join(appVscode, "extensions.json"));
+    extensions.recommendations = [
+      ...new Set([...extensions.recommendations, ...appExtensions.recommendations]),
+    ];
+    const appSettings = await readJson<Record<string, unknown>>(join(appVscode, "settings.json"));
+    for (const [key, value] of Object.entries(appSettings)) settings[key] ??= value;
+    await rm(appVscode, { recursive: true });
+  }
+  await writeJson(extensionsFile, extensions);
   // Lint fixes on every save, autosave included, not only on Ctrl+S.
   settings["editor.codeActionsOnSave"] = {
     ...(settings["editor.codeActionsOnSave"] as object | undefined),
     "source.fixAll.oxc": "always",
   };
   await writeJson(settingsFile, settings);
-  await rm(appVscode, { recursive: true });
 
   // Make `pnpm install` fail on a Node version outside `engines`: sv's engine-strict .npmrc does
   // nothing in a workspace package, so the setting moves to the root. Once vp or sv sets it there
   // themselves, a second key would make the YAML invalid.
-  await removeGenerated(join(app, ".npmrc"), "sv");
+  for (const app of apps) await removeGenerated(join(app, ".npmrc"), "sv");
   const workspaceFile = join(directory, "pnpm-workspace.yaml");
   const workspace = await readFile(workspaceFile, "utf8");
   if (workspace.includes("engineStrict")) {
@@ -161,6 +181,5 @@ export async function create(
   await run("vp", ["install"], directory);
   await run("vp", ["fmt"], directory);
 
-  // Both presets create the same base project for now; their add-ons come in later steps.
-  console.log(`Created ${project} with the ${preset} preset`);
+  console.log(`Created ${project}`);
 }

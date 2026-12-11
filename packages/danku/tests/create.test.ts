@@ -86,16 +86,23 @@ async function writeTemplate(directory: string) {
   );
 }
 
+/** sv's devDependencies that `main` adapts: only apps/web's Drizzle add-on adds @types/node. */
+const DEPENDENCIES: Record<string, Record<string, string>> = {
+  web: { "@types/node": "^24", typescript: "^6.0.3", wrangler: "^4.97.0" },
+  client: { typescript: "^6.0.3", wrangler: "^4.97.0" },
+};
+
 /** Writes the parts of a `vp create svelte` app that `main` adapts. */
-async function writeApp(app: string) {
+async function writeApp(name: string) {
+  const app = join(project(), "apps", name);
   await mkdir(join(app, "src", "lib"), { recursive: true });
   await mkdir(join(app, ".vscode"));
   await writeFile(join(app, "vite.config.ts"), VITE_CONFIG);
   await writeJson(join(app, "package.json"), {
-    name: "web",
+    name,
     scripts: APP_SCRIPTS,
     imports: { "#lib/*": "./src/lib/*" },
-    devDependencies: { "@types/node": "^24", typescript: "^6.0.3", wrangler: "^4.97.0" },
+    devDependencies: DEPENDENCIES[name],
   });
   await writeFile(join(app, ".gitignore"), "node_modules\n.wrangler\n");
   await writeFile(
@@ -113,11 +120,11 @@ async function writeApp(app: string) {
 }
 
 const project = () => join(dir, "my-app");
-const app = () => join(project(), "apps", "web");
+const app = (name = "web") => join(project(), "apps", name);
 
 /**
- * Stands in for vp: `vite:monorepo` writes the template, `svelte` writes the app. The hooks
- * change a fixture afterwards, to imitate a newer vp or sv that generates something else.
+ * Stands in for vp: `vite:monorepo` writes the template, `svelte` writes the app it names. The
+ * hooks change a fixture afterwards, to imitate a newer vp or sv that generates something else.
  */
 function fakeVp(hooks: { template?: () => Promise<void>; app?: () => Promise<void> } = {}) {
   const appsBeforeSvelte: string[][] = [];
@@ -127,7 +134,7 @@ function fakeVp(hooks: { template?: () => Promise<void>; app?: () => Promise<voi
       await hooks.template?.();
     } else if (args[1]?.startsWith("svelte@")) {
       appsBeforeSvelte.push(await readdir(join(project(), "apps")));
-      await writeApp(app());
+      await writeApp(args[4]);
       await hooks.app?.();
     }
   });
@@ -148,58 +155,71 @@ const MONOREPO = [
   "pnpm",
 ];
 
-const SVELTE = [
+const svelte = (app: string, addons: string[]) => [
   "create",
   "svelte@1.3.0",
   "--no-interactive",
   "--",
-  "web",
+  app,
   "--template",
   "minimal",
   "--types",
   "ts",
   "--no-download-check",
   "--add",
+  ...addons,
+];
+// Each domain goes to the add-on, which serves the app there.
+const WEB = svelte("web", [
   "drizzle=database:d1",
   "enhanced-img",
   "experimental=features:async,remoteFunctions",
   "mdsvex",
   "sveltekit-adapter=adapter:cloudflare+cfTarget:workers",
   "tailwindcss=plugins:typography,forms",
-  `@dankudev/sv@${pkg.version}`,
-];
+  `@dankudev/sv@${pkg.version}=spa:no+domain:example.com`,
+]);
+const client = (domain: string) =>
+  svelte("client", [
+    "experimental=features:async",
+    "sveltekit-adapter=adapter:static",
+    "tailwindcss=plugins:typography,forms",
+    `@dankudev/sv@${pkg.version}=spa:yes+domain:${domain}`,
+  ]);
 
-test("creates the monorepo, adds and adapts the SvelteKit app, and installs", async () => {
+test("creates the monorepo, adds and adapts the SvelteKit apps, and installs", async () => {
   // An existing empty folder is fine.
   await mkdir(project());
   const { run, appsBeforeSvelte } = fakeVp();
 
-  expect(await create(["my-app", "saas"], run)).toEqual({ exitCode: 0, stderr: "" });
+  expect(await create(["my-app", "example.com"], run)).toEqual({ exitCode: 0, stderr: "" });
 
+  // apps/client on its default domain, in apps/web's zone.
   expect(run.mock.calls).toEqual([
     ["vp", MONOREPO, dir],
-    ["vp", SVELTE, project()],
+    ["vp", WEB, project()],
+    ["vp", client("app.example.com"), project()],
     ["vp", ["install"], project()],
     ["vp", ["fmt"], project()],
   ]);
-  // The sample packages are gone before the app is added.
-  expect(appsBeforeSvelte).toEqual([[]]);
-  expect(log).toHaveBeenLastCalledWith("Created my-app with the saas preset");
+  // The sample packages are gone before the apps are added, apps/web first.
+  expect(appsBeforeSvelte).toEqual([[], ["web"]]);
+  expect(log).toHaveBeenLastCalledWith("Created my-app");
 
   // Root: no scripts, the Node engine set, other engines kept, no sample packages.
   expect(await readJson(join(project(), "package.json"))).toEqual({
     name: "my-app",
     engines: { node: ">=24.11.0", pnpm: ">=12" },
   });
-  expect(await readdir(join(project(), "apps"))).toEqual(["web"]);
+  expect(await readdir(join(project(), "apps"))).toEqual(["client", "web"]);
   expect(await readdir(project())).not.toContain("packages");
   // engineStrict only: sv's drizzle add-on approves esbuild, in the real run.
   expect(await readFile(join(project(), "pnpm-workspace.yaml"), "utf8")).toBe(
     "packages:\n  - apps/*\nallowBuilds:\n  sharp: true\n  workerd: true\nengineStrict: true\n",
   );
 
-  // App: the catalog; vp's Vite+ config, @dankudev/sv's scripts and sv's wrangler.jsonc (which
-  // `danku generate` replaces) left as they are.
+  // Apps: apps/web's @types/node from the catalog; vp's Vite+ config, @dankudev/sv's scripts and
+  // sv's wrangler.jsonc (which `danku generate` replaces) left as they are.
   expect(await readFile(join(app(), "vite.config.ts"), "utf8")).toBe(VITE_CONFIG);
   expect(await readJson(join(app(), "package.json"))).toEqual({
     name: "web",
@@ -208,12 +228,15 @@ test("creates the monorepo, adds and adapts the SvelteKit app, and installs", as
     // typescript stays on sv's 6.x: svelte-kit sync needs its JS API.
     devDependencies: { "@types/node": "catalog:", typescript: "^6.0.3", wrangler: "^4.97.0" },
   });
+  expect(await readJson(join(app("client"), "package.json"))).toMatchObject({
+    devDependencies: DEPENDENCIES.client,
+  });
   expect(await readFile(join(app(), "wrangler.jsonc"), "utf8")).toBe(
     '{\n  "name": "web",\n  "compatibility_flags": ["nodejs_als"],\n}\n',
   );
 
-  // Editor settings: merged into the root (the root setting wins), lint fixes on every save, the
-  // app's .vscode removed.
+  // Editor settings: both apps' merged into the root (the root setting wins), lint fixes on every
+  // save, the apps' .vscode removed.
   expect(await readJson(join(project(), ".vscode", "extensions.json"))).toEqual({
     recommendations: [
       "VoidZero.vite-plus-extension-pack",
@@ -229,49 +252,56 @@ test("creates the monorepo, adds and adapts the SvelteKit app, and installs", as
   });
 
   // Leftovers removed.
-  expect((await readdir(app())).sort()).toEqual([
-    ".gitignore",
-    "package.json",
-    "src",
-    "vite.config.ts",
-    "wrangler.jsonc",
-  ]);
+  for (const name of ["web", "client"]) {
+    expect((await readdir(app(name))).sort()).toEqual([
+      ".gitignore",
+      "package.json",
+      "src",
+      "vite.config.ts",
+      "wrangler.jsonc",
+    ]);
+  }
 });
 
-test("--domain goes to @dankudev/sv, which serves the app there", async () => {
+test("--client serves apps/client on a domain of its own", async () => {
   const { run } = fakeVp();
 
-  expect(await create(["my-app", "saas", "--domain", "example.com"], run)).toEqual({
+  expect(await create(["my-app", "example.com", "--client", "example.org"], run)).toEqual({
     exitCode: 0,
     stderr: "",
   });
-  expect(run.mock.calls[1]).toEqual([
-    "vp",
-    [...SVELTE.slice(0, -1), `@dankudev/sv@${pkg.version}=domain:example.com`],
-    project(),
-  ]);
+  expect(run.mock.calls[2]).toEqual(["vp", client("example.org"), project()]);
 });
 
 test("bad arguments fail without running vp", async () => {
   const cases: [string[], string][] = [
     [[], "error: missing required argument 'project'"],
-    [["my-app"], "error: missing required argument 'preset'"],
-    [["my-app", "saas", "extra"], "too many arguments"],
+    [["my-app"], "error: missing required argument 'domain'"],
+    [["my-app", "example.com", "extra"], "too many arguments"],
     ...["My-App", "my_app", "my app", "../app"].map((name): [string[], string] => [
-      [name, "saas"],
+      [name, "example.com"],
       `'${name}' is invalid for argument 'project'. Use lowercase letters, digits and dashes.`,
     ]),
-    [["my-app", "blog"], "Allowed choices are localbusiness, saas."],
-    [["my-app", "saas", "--force"], "unknown option '--force'"],
+    [["my-app", "example.com", "--force"], "unknown option '--force'"],
     ...["Example.com", "https://example.com", "example.com/", "example"].map(
       (domain): [string[], string] => [
-        ["my-app", "saas", "--domain", domain],
-        `argument '${domain}' is invalid. Use a lowercase domain name, e.g. example.com.`,
+        ["my-app", domain],
+        `'${domain}' is invalid for argument 'domain'. Use a lowercase domain name, e.g. example.com.`,
       ],
     ),
     [
-      ["my-app", "saas", "--domain", "www.example.com"],
-      "argument 'www.example.com' is invalid. Use the domain itself, without www.",
+      ["my-app", "www.example.com"],
+      "'www.example.com' is invalid for argument 'domain'. Use the domain itself, without www.",
+    ],
+    // The same rules for --client, which must be another domain.
+    [
+      ["my-app", "example.com", "--client", "Example.org"],
+      "error: option '--client <domain>' argument 'Example.org' is invalid. Use a lowercase domain name, e.g. example.com.",
+    ],
+    [["my-app", "example.com", "--client"], "error: option '--client <domain>' argument missing"],
+    [
+      ["my-app", "example.com", "--client", "example.com"],
+      "--client: example.com is apps/web's domain; give apps/client another one",
     ],
   ];
   const run = vi.fn<Run>();
@@ -302,7 +332,10 @@ test("a taken target fails without running vp", async () => {
 
   for (const [take, message] of cases) {
     await take();
-    expect(await create(["my-app", "saas"], run)).toEqual({ exitCode: 1, stderr: message() });
+    expect(await create(["my-app", "example.com"], run)).toEqual({
+      exitCode: 1,
+      stderr: message(),
+    });
   }
   expect(run).not.toHaveBeenCalled();
 });
@@ -318,7 +351,7 @@ test("a failing vp step stops the run before installing", async () => {
       await fake(command, args, cwd);
     });
 
-    expect(await create(["my-app", "saas"], run)).toEqual({
+    expect(await create(["my-app", "example.com"], run)).toEqual({
       exitCode: 1,
       stderr: `vp create ${failing} exited with code 1`,
     });
@@ -344,7 +377,8 @@ test("output a newer vp or sv changed fails with the file and the text it expect
       () => `${join(project(), "pnpm-workspace.yaml")}: expected no 'engineStrict'`,
     ],
     [
-      { app: () => rm(join(app(), ".npmrc")) },
+      // Runs after each app's svelte call.
+      { app: () => rm(join(app(), ".npmrc"), { force: true }) },
       () => `${join(app(), ".npmrc")}: expected sv to generate it`,
     ],
   ];
@@ -352,7 +386,10 @@ test("output a newer vp or sv changed fails with the file and the text it expect
   for (const [hooks, message] of cases) {
     await rm(project(), { recursive: true, force: true });
     const { run } = fakeVp(hooks);
-    expect(await create(["my-app", "saas"], run)).toEqual({ exitCode: 1, stderr: message() });
+    expect(await create(["my-app", "example.com"], run)).toEqual({
+      exitCode: 1,
+      stderr: message(),
+    });
     expect(run.mock.calls.map(([, args]) => args[0])).not.toContain("install");
   }
 });

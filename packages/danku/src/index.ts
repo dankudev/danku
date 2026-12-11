@@ -8,6 +8,18 @@ import { generate } from "./generate.ts";
 import { Zone } from "./resources/cloudflare/zone.ts";
 import { type Run, spawnRun } from "./run.ts";
 
+/** An app's domain for `danku create`: a zone's name in deploy.ts, or a subdomain in one. */
+function domainName(domain: string): string {
+  // The same rule as new Zone() in deploy.ts.
+  if (Zone.invalidName(domain)) {
+    throw new InvalidArgumentError("Use a lowercase domain name, e.g. example.com.");
+  }
+  if (domain.startsWith("www.")) {
+    throw new InvalidArgumentError("Use the domain itself, without www.");
+  }
+  return domain;
+}
+
 /**
  * Entry point of `danku`: the only place the program is built and parsed. Returns the exit code
  * instead of exiting; expected failures are printed without a stack trace.
@@ -41,25 +53,23 @@ export async function main(argv: string[], run: Run = spawnRun): Promise<number>
       }),
     )
     .addArgument(
-      new Argument("<preset>", "What the project is for").choices(["localbusiness", "saas"]),
+      new Argument("<domain>", "Where apps/web is served, e.g. example.com").argParser(domainName),
     )
     .addOption(
       new Option(
-        "--domain <domain>",
-        "The app's domain, e.g. example.com; without it, the app is served on workers.dev",
-      ).argParser((domain) => {
-        // The same rule as new Zone() in deploy.ts, which this becomes.
-        if (Zone.invalidName(domain)) {
-          throw new InvalidArgumentError("Use a lowercase domain name, e.g. example.com.");
-        }
-        if (domain.startsWith("www.")) {
-          throw new InvalidArgumentError("Use the domain itself, without www.");
-        }
-        return domain;
-      }),
+        "--client <domain>",
+        "Where apps/client is served (default: app.<domain>)",
+      ).argParser(domainName),
     )
-    .action((project: string, preset: string, { domain }: { domain?: string }) =>
-      create(project, preset, domain, run),
+    .action(
+      (project: string, domain: string, { client = `app.${domain}` }: { client?: string }) => {
+        if (client === domain) {
+          throw new CliError(
+            `--client: ${domain} is apps/web's domain; give apps/client another one`,
+          );
+        }
+        return create(project, domain, client, run);
+      },
     );
   program
     .command("deploy")

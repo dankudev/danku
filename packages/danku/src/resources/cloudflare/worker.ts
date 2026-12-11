@@ -4,7 +4,7 @@ import { join, posix, relative, sep } from "node:path";
 
 import { CliError } from "../../error.ts";
 import type { Run } from "../../run.ts";
-import { type Owner, Resource } from "../resource.ts";
+import { type Owner, Resource, resources } from "../resource.ts";
 import { cloudflare, listTagged, retag, tag } from "./api.ts";
 import type { D1 } from "./d1.ts";
 import { hostnameIn, type InZone } from "./zone.ts";
@@ -21,8 +21,21 @@ export const previewHost = "localhost:4173";
 
 /** Where adapter-cloudflare writes the build, relative to the app. */
 const output = ".svelte-kit/cloudflare";
-/** Every folder that build spans: `_worker.js` imports the server code from the second. */
-const build = [output, `${output}-tmp`];
+
+/**
+ * How an app is built, read from its package.json: `cloudflare` (adapter-cloudflare) runs the
+ * app's server code, `static` (adapter-static) is files only, a SPA's fallback page included.
+ */
+export type Adapter = "cloudflare" | "static";
+
+/** Every folder each adapter's build spans: `_worker.js` imports the server code from `-tmp`. */
+const builds: Record<Adapter, string[]> = {
+  cloudflare: [output, `${output}-tmp`],
+  static: ["build"],
+};
+
+/** SvelteKit's server-only files, which a static app's build accepts and never runs. */
+const serverFile = /(^|[/\\])(hooks\.server|\+server|\+page\.server|\+layout\.server)\.[jt]s$/;
 
 /**
  * What deploy.ts sets on a Worker. Where the app is served: `zone` (example.com), or `subdomain` in
@@ -40,18 +53,30 @@ export type WorkerInputs = {
  * The app's wrangler config, which `danku generate` writes as wrangler.jsonc. `danku deploy` uploads
  * with that same file: wrangler finds each D1 database by its name, so the config needs no ids.
  */
-export function wranglerConfig(worker: Worker, project: string) {
+export function wranglerConfig(worker: Worker, project: string, adapter: Adapter) {
   const hostname = worker.hostname();
+  // No `workers_dev` or `preview_urls`: wrangler's defaults serve the app on workers.dev (with a
+  // preview URL per version) without a domain, and only on the domain with one.
+  const routes = hostname && { routes: [{ pattern: hostname, custom_domain: true }] };
+  if (adapter === "static") {
+    // No code: Cloudflare serves the files, and the fallback page for any other path, so the
+    // SPA's router takes over in the browser.
+    return {
+      $schema: "./node_modules/wrangler/config-schema.json",
+      name: worker.cloudName(project),
+      compatibility_date: compatibilityDate,
+      ...routes,
+      assets: { directory: "build", not_found_handling: "single-page-application" },
+    };
+  }
   return {
     $schema: "./node_modules/wrangler/config-schema.json",
     name: worker.cloudName(project),
     main: `${output}/_worker.js`,
     compatibility_date: compatibilityDate,
     compatibility_flags: ["nodejs_compat"],
-    // No `workers_dev` or `preview_urls`: wrangler's defaults serve the app on workers.dev (with a
-    // preview URL per version) without a domain, and only on the domain with one.
-    ...(hostname && {
-      routes: [{ pattern: hostname, custom_domain: true }],
+    ...(routes && {
+      ...routes,
       // Without it, `wrangler dev` rewrites each request to the route's host (Origin included), so
       // a local build, which accepts form posts only from the preview's address, refuses them all.
       dev: { host: previewHost },
@@ -147,7 +172,49 @@ export class Worker extends Resource<WorkerInputs, WorkerOutputs> {
   constructor(name: string, inputs: WorkerInputs) {
     super(name, inputs);
     // Fails on a subdomain that can't be a website's hostname.
-    this.hostname();
+    const hostname = this.hostname();
+    // A custom domain serves one Worker: the second deploy would take it from the first.
+    const same =
+      hostname &&
+      resources.find((it) => it instanceof Worker && it !== this && it.hostname() === hostname);
+    if (same)
+      throw new CliError(`Worker "${name}" is served on the same domain as Worker "${same.name}"`);
+  }
+
+  /**
+   * How the app is built, from its package.json. Stops on an app danku can't deploy: one on neither
+   * adapter, and a static one with bindings or server files, which it would accept and never run.
+   */
+  async adapter(root: string): Promise<Adapter> {
+    const { app, bindings = {} } = this.inputs;
+    const label = `Worker "${this.name}"`;
+    const packageFile = join(root, app, "package.json");
+    const pkg = (await readFile(packageFile, "utf8").then(
+      (text) => JSON.parse(text),
+      () => {
+        throw new CliError(`${label}: ${packageFile} was not found`);
+      },
+    )) as { dependencies?: object; devDependencies?: object };
+    const dependencies = { ...pkg.dependencies, ...pkg.devDependencies };
+    if ("@sveltejs/adapter-cloudflare" in dependencies) return "cloudflare";
+    if (!("@sveltejs/adapter-static" in dependencies)) {
+      throw new CliError(
+        `${label}: ${app} must use @sveltejs/adapter-cloudflare, or @sveltejs/adapter-static for a static app`,
+      );
+    }
+    if (Object.keys(bindings).length > 0) {
+      throw new CliError(
+        `${label}: ${app} is a static app (adapter-static), with no server to use bindings; remove them, or build it with adapter-cloudflare`,
+      );
+    }
+    const files = await readdir(join(root, app, "src"), { recursive: true }).catch(() => []);
+    const server = files.find((file) => serverFile.test(file));
+    if (server) {
+      throw new CliError(
+        `${label}: ${posix.join(app, "src", server.split(sep).join("/"))} never runs in a static app (adapter-static); remove it, or build ${app} with adapter-cloudflare`,
+      );
+    }
+    return "static";
   }
 
   /** Where it's served, if it has a zone: app.example.com. */
@@ -179,7 +246,7 @@ export class Worker extends Resource<WorkerInputs, WorkerOutputs> {
   async fingerprint(root: string): Promise<string> {
     const app = join(root, this.inputs.app);
     const hash = createHash("sha256").update(compatibilityDate);
-    for (const folder of build) {
+    for (const folder of builds[await this.adapter(root)]) {
       const dir = join(app, folder);
       const entries = await readdir(dir, { recursive: true, withFileTypes: true }).catch(() => {
         throw new CliError(
