@@ -52,7 +52,7 @@ new D1("db");
 A policy with **Entire Account** as its resources (account-level permissions):
 
 - **Developer Platform → D1 → Edit** (the API calls this group "D1 Write"; Edit includes reading): `danku deploy` creates databases.
-- **Workers → Admin**: wrangler uploads Workers. Editor isn't enough: it can't create new Workers. The legacy **Workers Scripts → Edit** still works, but Admin is its replacement.
+- **Workers → Admin**: wrangler uploads Workers and their secrets, and danku removes the secrets `deploy.ts` no longer declares. Editor isn't enough: it can't create new Workers. The legacy **Workers Scripts → Edit** still works, but Admin is its replacement.
 - **App Security → Tag Management → Edit**: danku finds and labels its resources through tags. Search for "tag" to find it. Don't confuse it with **Access: Tags**, which is for Zero Trust Access.
 
 For a `Zone` (a Worker served on your domain), a `DnsRecord` or a `RedirectRule`, domain permissions appear under **All Domains** (or one domain) and need a second policy: **Zone → Zone → Read** (danku lists zones; confirmed), **Zone → DNS → Edit** for `DnsRecord`s (not yet confirmed), **Zone → Single Redirect → Edit** for `RedirectRule`s (the API calls it "Dynamic URL Redirects Write"; not yet confirmed; danku also reads every danku zone's rulesets, so add it once you use any `Zone`), plus whatever Cloudflare asks for when wrangler attaches the custom domain (likely **Zone → Workers Routes → Edit**).

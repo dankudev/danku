@@ -205,6 +205,12 @@ export type D1DatabaseResponse = {
    */
   readonly created_at?: D1CreatedAt;
   /**
+   * @description The D1 database's size, in bytes.
+   * @example 12
+   * @type number | undefined
+   */
+  file_size?: D1FileSize;
+  /**
    * @description Specify the location to restrict the D1 database to run and store data. If this option is present, the location hint is ignored.
    * @example eu
    * @type string | undefined
@@ -217,6 +223,26 @@ export type D1DatabaseResponse = {
    * @type string | undefined
    */
   name?: D1DatabaseName;
+  /**
+   * @description The number of tables in the D1 database. This count is no longer accurate and should not be relied upon.
+   * @deprecated
+   * @example 12
+   * @type number | undefined
+   */
+  num_tables?: D1TableCount;
+  /**
+   * @description Number of current index recommendations for the database. To list them, use
+   * `GET /accounts/{account_id}/d1/insights/recommendations?database_id={database_id}`.
+   *
+   * Only returned when requested with `fields`. Left out of every database when D1 Insights
+   * is turned off for the account, or when the count is unavailable, so a missing value
+   * means unknown, not `0`.
+   *
+   * @minimum 0
+   * @example 2
+   * @type integer | undefined
+   */
+  recommendation_count?: number;
   /**
    * @description D1 database identifier (UUID).
    * @example xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
@@ -1416,8 +1442,20 @@ export type DnsRecordsDnsRecordResponse = (DnsRecordsDnsRecordWithoutData | DnsR
   readonly tags_modified_on?: string;
 };
 
-export type DnsRecordsDnsResponseCollection = DnsRecordsApiResponseCollection & {
+export type DnsRecordsDnsResponseList = DnsRecordsApiResponseCollection & {
   result?: DnsRecordsDnsRecordResponse[];
+  result_info?: {
+    /**
+     * @description Opaque token for the next page. Omitted on the last page.
+     * @type string | undefined
+     */
+    cursor?: string;
+    /**
+     * @description Opaque token for the previous page. Omitted on the first page.
+     * @type string | undefined
+     */
+    prev_cursor?: string;
+  };
 };
 
 export type DnsRecordsDnsResponseSingle = DnsRecordsApiResponseSingle & {
@@ -1437,14 +1475,15 @@ export const dnsRecordsOrder = {
   content: 'content',
   ttl: 'ttl',
   proxied: 'proxied',
+  created_on: 'created_on',
+  modified_on: 'modified_on',
 } as const;
 
 export type DnsRecordsOrderKey = (typeof dnsRecordsOrder)[keyof typeof dnsRecordsOrder];
 
 /**
- * @description Page number of paginated results.
+ * @description Page number for offset pagination.
  * @minimum 1
- * @default 1
  * @type number
  */
 export type DnsRecordsPage = number;
@@ -1535,6 +1574,7 @@ export const resourceTaggingAccountResourceType = {
   ai_search_namespace: 'ai_search_namespace',
   alerting_policy: 'alerting_policy',
   alerting_webhook: 'alerting_webhook',
+  app_library_application: 'app_library_application',
   cloudflared_tunnel: 'cloudflared_tunnel',
   cws_deployment: 'cws_deployment',
   cws_policy: 'cws_policy',
@@ -1575,6 +1615,7 @@ export const resourceTaggingAccountResourceTypeBaseEnum = {
   ai_search_namespace: 'ai_search_namespace',
   alerting_policy: 'alerting_policy',
   alerting_webhook: 'alerting_webhook',
+  app_library_application: 'app_library_application',
   cloudflared_tunnel: 'cloudflared_tunnel',
   cws_deployment: 'cws_deployment',
   cws_policy: 'cws_policy',
@@ -1688,6 +1729,25 @@ export type ResourceTaggingCursorResultInfo = {
 export type ResourceTaggingResourceId = string;
 
 /**
+ * @description Request body schema for deleting tags from account-level resources.
+ * @type object
+ */
+export type ResourceTaggingDeleteTagsRequestAccountLevelBase = {
+  /**
+   * @description Identifies the unique resource.
+   * @example 023e105f4ecef8ad9ca31a8372d0c353
+   * @type string
+   */
+  resource_id: ResourceTaggingResourceId;
+  /**
+   * @description Enum for base account-level resource types (those with no extra required fields).
+   * @example worker
+   * @type string
+   */
+  resource_type: ResourceTaggingAccountResourceTypeBaseEnumKey;
+};
+
+/**
  * @description Worker ID is required only for worker_version resources
  * @example 3f72a691-44b3-4c11-8642-c18a88ddaa5e
  * @type string
@@ -1719,11 +1779,25 @@ export type ResourceTaggingDeleteTagsRequestAccountLevelWorkerVersion = {
   worker_id: ResourceTaggingWorkerId;
 };
 
+export const resourceTaggingZoneResourceTypeAccessApplicationPolicyEnum = {
+  access_application_policy: 'access_application_policy',
+} as const;
+
+export type ResourceTaggingZoneResourceTypeAccessApplicationPolicyEnumKey = (typeof resourceTaggingZoneResourceTypeAccessApplicationPolicyEnum)[keyof typeof resourceTaggingZoneResourceTypeAccessApplicationPolicyEnum];
+
 /**
- * @description Request body schema for deleting tags from account-level resources.
+ * @description Request body schema for deleting tags from access_application_policy resources.
  * @type object
  */
-export type ResourceTaggingDeleteTagsRequestAccountLevelBase = {
+export type ResourceTaggingDeleteTagsRequestZoneLevelAccessApplicationPolicy = {
+  /**
+   * @description Access application ID is required only for access_application_policy resources
+   *
+   * Format: `uuid`
+   * @example f174e90a-fafe-4643-bbbc-4a0ed4fc8415
+   * @type string
+   */
+  access_application_id: ResourceTaggingAccessApplicationId;
   /**
    * @description Identifies the unique resource.
    * @example 023e105f4ecef8ad9ca31a8372d0c353
@@ -1731,11 +1805,11 @@ export type ResourceTaggingDeleteTagsRequestAccountLevelBase = {
    */
   resource_id: ResourceTaggingResourceId;
   /**
-   * @description Enum for base account-level resource types (those with no extra required fields).
-   * @example worker
+   * @description Enum for access_application_policy resource type.
+   * @example access_application_policy
    * @type string
    */
-  resource_type: ResourceTaggingAccountResourceTypeBaseEnumKey;
+  resource_type: ResourceTaggingZoneResourceTypeAccessApplicationPolicyEnumKey;
 };
 
 export const resourceTaggingZoneResourceTypeBaseEnum = {
@@ -1770,39 +1844,6 @@ export type ResourceTaggingDeleteTagsRequestZoneLevelBase = {
    * @type string
    */
   resource_type: ResourceTaggingZoneResourceTypeBaseEnumKey;
-};
-
-export const resourceTaggingZoneResourceTypeAccessApplicationPolicyEnum = {
-  access_application_policy: 'access_application_policy',
-} as const;
-
-export type ResourceTaggingZoneResourceTypeAccessApplicationPolicyEnumKey = (typeof resourceTaggingZoneResourceTypeAccessApplicationPolicyEnum)[keyof typeof resourceTaggingZoneResourceTypeAccessApplicationPolicyEnum];
-
-/**
- * @description Request body schema for deleting tags from access_application_policy resources.
- * @type object
- */
-export type ResourceTaggingDeleteTagsRequestZoneLevelAccessApplicationPolicy = {
-  /**
-   * @description Access application ID is required only for access_application_policy resources
-   *
-   * Format: `uuid`
-   * @example f174e90a-fafe-4643-bbbc-4a0ed4fc8415
-   * @type string
-   */
-  access_application_id: ResourceTaggingAccessApplicationId;
-  /**
-   * @description Identifies the unique resource.
-   * @example 023e105f4ecef8ad9ca31a8372d0c353
-   * @type string
-   */
-  resource_id: ResourceTaggingResourceId;
-  /**
-   * @description Enum for access_application_policy resource type.
-   * @example access_application_policy
-   * @type string
-   */
-  resource_type: ResourceTaggingZoneResourceTypeAccessApplicationPolicyEnumKey;
 };
 
 /**
@@ -1862,6 +1903,7 @@ export const resourceTaggingResourceType = {
   alerting_policy: 'alerting_policy',
   alerting_webhook: 'alerting_webhook',
   api_gateway_operation: 'api_gateway_operation',
+  app_library_application: 'app_library_application',
   cloudflared_tunnel: 'cloudflared_tunnel',
   custom_certificate: 'custom_certificate',
   custom_hostname: 'custom_hostname',
@@ -1939,7 +1981,7 @@ export type ResourceTaggingSetTagsRequestAccountLevelBase = ResourceTaggingDelet
 export type ResourceTaggingSetTagsRequestAccountLevel = ResourceTaggingSetTagsRequestAccountLevelWorkerVersion & {
   resource_type: 'worker_version';
 } | ResourceTaggingSetTagsRequestAccountLevelBase & {
-  resource_type: 'access_application' | 'access_group' | 'access_service_token' | 'account' | 'account_ruleset' | 'ai_gateway' | 'ai_search_instance' | 'ai_search_namespace' | 'alerting_policy' | 'alerting_webhook' | 'cloudflared_tunnel' | 'cws_deployment' | 'cws_policy' | 'cws_policy_set' | 'cws_workload' | 'd1_database' | 'device' | 'durable_object_namespace' | 'gateway_list' | 'gateway_rule' | 'image' | 'infrastructure_target' | 'kv_namespace' | 'load_balancer_monitor' | 'load_balancer_pool' | 'namespace_worker' | 'pages_project' | 'queue' | 'r2_bucket' | 'resource_share' | 'stream_live_input' | 'stream_video' | 'vectorize_index' | 'worker';
+  resource_type: 'access_application' | 'access_group' | 'access_service_token' | 'account' | 'account_ruleset' | 'ai_gateway' | 'ai_search_instance' | 'ai_search_namespace' | 'alerting_policy' | 'alerting_webhook' | 'app_library_application' | 'cloudflared_tunnel' | 'cws_deployment' | 'cws_policy' | 'cws_policy_set' | 'cws_workload' | 'd1_database' | 'device' | 'durable_object_namespace' | 'gateway_list' | 'gateway_rule' | 'image' | 'infrastructure_target' | 'kv_namespace' | 'load_balancer_monitor' | 'load_balancer_pool' | 'namespace_worker' | 'pages_project' | 'queue' | 'r2_bucket' | 'resource_share' | 'stream_live_input' | 'stream_video' | 'vectorize_index' | 'worker';
 };
 
 /**
@@ -2248,6 +2290,13 @@ export type ResourceTaggingTaggedResourceObjectZoneLevelBase = {
 export type ResourceTaggingTaggedResourceObjectApiGatewayOperation = {
   type: 'api_gateway_operation';
 } & ResourceTaggingTaggedResourceObjectZoneLevelBase;
+
+/**
+ * @description Response for app_library_application resources
+ */
+export type ResourceTaggingTaggedResourceObjectAppLibraryApplication = {
+  type: 'app_library_application';
+} & ResourceTaggingTaggedResourceObjectAccountLevelBase;
 
 /**
  * @description Response for cloudflared_tunnel resources
@@ -2576,6 +2625,8 @@ export type ResourceTaggingTaggedResourceObject = ResourceTaggingTaggedResourceO
   type: 'alerting_webhook';
 } | ResourceTaggingTaggedResourceObjectApiGatewayOperation & {
   type: 'api_gateway_operation';
+} | ResourceTaggingTaggedResourceObjectAppLibraryApplication & {
+  type: 'app_library_application';
 } | ResourceTaggingTaggedResourceObjectCloudflaredTunnel & {
   type: 'cloudflared_tunnel';
 } | ResourceTaggingTaggedResourceObjectCustomCertificate & {
@@ -2878,6 +2929,47 @@ export type RulesetsRuleSchema = {
   readonly version: string;
 };
 
+export type RulesetsResponseHeader = ({
+  /**
+   * @description The literal value of the response header.
+   * @minLength 1
+   * @maxLength 4096
+   * @example request-blocked
+   * @type string
+   */
+  value: string;
+} | {
+  /**
+   * @description An expression that returns a string to use as the response header value.
+   * @minLength 1
+   * @type string
+   */
+  expression: string;
+}) & {
+  /**
+   * @description An expression that returns a string to use as the response header value.
+   * @minLength 1
+   * @type string | undefined
+   */
+  expression?: string;
+  /**
+   * @description The name of the response header.
+   * @minLength 1
+   * @maxLength 128
+   * @example X-Error-Id
+   * @type string
+   */
+  name: string;
+  /**
+   * @description The literal value of the response header.
+   * @minLength 1
+   * @maxLength 4096
+   * @example request-blocked
+   * @type string | undefined
+   */
+  value?: string;
+};
+
 export type RulesetsBlockRule = RulesetsRuleSchema & {
   action?: 'block';
   action_parameters?: {
@@ -2903,6 +2995,11 @@ export type RulesetsBlockRule = RulesetsRuleSchema & {
        * @type string
        */
       content_type: string;
+      /**
+       * @description Response headers to add in order. Standard response header restrictions apply. Content-Type, Cache-Control, Expires, Referrer-Policy, X-Frame-Options, Content-Encoding, and Retry-After are reserved. Set Content-Type using the content_type field.
+       * @type array | undefined
+       */
+      headers?: RulesetsResponseHeader[];
       /**
        * @description The status code to return.
        * @minimum 400
@@ -3279,32 +3376,6 @@ export type RulesetsManagedChallengeRule = RulesetsRuleSchema & {
  * @type array
  */
 export type RulesetsMessages = RulesetsMessage[];
-
-/**
- * @description A response object.
- * @type object
- */
-export type RulesetsResponse = {
-  /**
-   * @description A list of error messages.
-   * @type array
-   */
-  errors: RulesetsErrors;
-  /**
-   * @description A list of warning messages.
-   * @type array
-   */
-  messages: RulesetsMessages;
-  /**
-   * @description A result.
-   */
-  result: object | object[] | string | number | boolean;
-  /**
-   * @description Whether the API call was successful.
-   * @type boolean
-   */
-  success: boolean;
-};
 
 /**
  * @description The number of rulesets to return per page.
@@ -3697,6 +3768,11 @@ export type RulesetsServeErrorRule = RulesetsRuleSchema & {
      * @type string
      */
     content_type: RulesetsServeErrorContentTypeKey;
+    /**
+     * @description Response headers to add in order. Standard response header restrictions apply. Content-Type, Cache-Control, Expires, Referrer-Policy, X-Frame-Options, and Content-Encoding are reserved. Set Content-Type using the content_type field.
+     * @type array | undefined
+     */
+    headers?: RulesetsResponseHeader[];
     /**
      * @description The status code to use for the error.
      * @minimum 400
@@ -4679,6 +4755,11 @@ export type RulesetsSetConfigRule = RulesetsRuleSchema & {
      */
     disable_apps?: true;
     /**
+     * @description Whether to disable Google tag gateway for advertisers.
+     * @type boolean | undefined
+     */
+    disable_google_tag_gateway?: true;
+    /**
      * @description Whether to disable Pay Per Crawl.
      * @type boolean | undefined
      */
@@ -4989,6 +5070,32 @@ export type RulesetsRequestRule = RulesetsBlockRule & {
  */
 export type RulesetsRequestRules = RulesetsRequestRule[];
 
+/**
+ * @description A response object.
+ * @type object
+ */
+export type RulesetsResponse = {
+  /**
+   * @description A list of error messages.
+   * @type array
+   */
+  errors: RulesetsErrors;
+  /**
+   * @description A list of warning messages.
+   * @type array
+   */
+  messages: RulesetsMessages;
+  /**
+   * @description A result.
+   */
+  result: object | object[] | string | number | boolean;
+  /**
+   * @description Whether the API call was successful.
+   * @type boolean
+   */
+  success: boolean;
+};
+
 export type RulesetsResponseRule = RulesetsRequestRule & {
   action: string;
   enabled: boolean;
@@ -5176,6 +5283,96 @@ export type WorkersApiResponseCommonFailure = {
    * @type boolean
    */
   success: false;
+};
+
+/**
+ * @description A JavaScript variable name for the binding.
+ * @example myBinding
+ * @type string
+ */
+export type WorkersBindingName = string;
+
+export type WorkersBindingKindSecretText = {
+  /**
+   * @description A JavaScript variable name for the binding.
+   * @example myBinding
+   * @type string
+   */
+  name: WorkersBindingName;
+  /**
+   * @description The secret value to use.
+   * @example My secret.
+   * @type string
+   */
+  text: string;
+  /**
+   * @description The kind of resource that the binding provides.
+   * @type string
+   */
+  type: 'secret_text';
+};
+
+export const workersBindingKindSecretKeyFormatEnum = {
+  raw: 'raw',
+  pkcs8: 'pkcs8',
+  spki: 'spki',
+  jwk: 'jwk',
+} as const;
+
+export type WorkersBindingKindSecretKeyFormatEnumKey = (typeof workersBindingKindSecretKeyFormatEnum)[keyof typeof workersBindingKindSecretKeyFormatEnum];
+
+export const workersBindingKindSecretKeyUsagesEnum = {
+  encrypt: 'encrypt',
+  decrypt: 'decrypt',
+  sign: 'sign',
+  verify: 'verify',
+  deriveKey: 'deriveKey',
+  deriveBits: 'deriveBits',
+  wrapKey: 'wrapKey',
+  unwrapKey: 'unwrapKey',
+} as const;
+
+export type WorkersBindingKindSecretKeyUsagesEnumKey = (typeof workersBindingKindSecretKeyUsagesEnum)[keyof typeof workersBindingKindSecretKeyUsagesEnum];
+
+export type WorkersBindingKindSecretKey = {
+  /**
+   * @description Algorithm-specific key parameters. [Learn more](https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/importKey#algorithm).
+   * @type object
+   */
+  algorithm: object;
+  /**
+   * @description Data format of the key. [Learn more](https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/importKey#format).
+   * @example raw
+   * @type string
+   */
+  format: WorkersBindingKindSecretKeyFormatEnumKey;
+  /**
+   * @description Base64-encoded key data. Required if `format` is "raw", "pkcs8", or "spki".
+   * @type string | undefined
+   */
+  key_base64?: string;
+  /**
+   * @description Key data in [JSON Web Key](https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/importKey#json_web_key) format. Required if `format` is "jwk".
+   * @type object | undefined
+   */
+  key_jwk?: object;
+  /**
+   * @description A JavaScript variable name for the binding.
+   * @example myBinding
+   * @type string
+   */
+  name: WorkersBindingName;
+  /**
+   * @description The kind of resource that the binding provides.
+   * @type string
+   */
+  type: 'secret_key';
+  /**
+   * @description Allowed operations with the key. [Learn more](https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/importKey#keyUsages).
+   * @example ["encrypt","decrypt"]
+   * @type array
+   */
+  usages: WorkersBindingKindSecretKeyUsagesEnumKey[];
 };
 
 /**
@@ -6127,6 +6324,49 @@ export type WorkersScriptResponseCollection = WorkersApiResponseCommon & {
  */
 export type WorkersScriptName = string;
 
+/**
+ * @description A secret value accessible through a binding.
+ */
+export type WorkersSecret = WorkersBindingKindSecretText & {
+  type: 'secret_text';
+} | WorkersBindingKindSecretKey & {
+  type: 'secret_key';
+};
+
+/**
+ * @description JSON Merge Patch (RFC 7396) request body for bulk secret changes.
+ *
+ * @type object
+ */
+export type WorkersSecretPatchRequest = {
+  /**
+   * @description Map of secret names to secret values:
+   * - Set to a secret object to create or update.
+   * - Set to `null` to delete.
+   * - Omit to leave unchanged.
+   *
+   * @type object | undefined
+   */
+  secrets?: {
+    [key: string]: unknown;
+  };
+  /**
+   * @description Optional version tags to apply to the new script version.
+   * @type object | undefined
+   */
+  version_tags?: {
+    [key: string]: unknown;
+  };
+};
+
+/**
+ * @description Map of secret names to secret metadata for resulting secrets.
+ * @type object
+ */
+export type WorkersSecretPatchResponse = {
+  [key: string]: WorkersSecret;
+};
+
 export type WorkersSubdomain2 = {
   /**
    * @example my-subdomain
@@ -6583,6 +6823,19 @@ export type D1ListDatabasesPath = {
   readonly account_id: D1AccountIdentifier;
 };
 
+export const D1ListDatabasesFieldsEnum = {
+  uuid: 'uuid',
+  name: 'name',
+  created_at: 'created_at',
+  version: 'version',
+  jurisdiction: 'jurisdiction',
+  num_tables: 'num_tables',
+  file_size: 'file_size',
+  recommendation_count: 'recommendation_count',
+} as const;
+
+export type D1ListDatabasesFieldsEnumKey = (typeof D1ListDatabasesFieldsEnum)[keyof typeof D1ListDatabasesFieldsEnum];
+
 export type D1ListDatabasesQuery = {
   /**
    * @description a database name to search for.
@@ -6604,6 +6857,11 @@ export type D1ListDatabasesQuery = {
    * @type number | undefined
    */
   per_page?: number;
+  /**
+   * @description Comma-separated list of fields to include for each database. When omitted, every field except `recommendation_count` is returned.
+   * @type array | undefined
+   */
+  fields?: D1ListDatabasesFieldsEnumKey[];
 };
 
 export type D1ListDatabasesStatus200 = D1ApiResponseCommon & {
@@ -7099,6 +7357,120 @@ export type WorkerScriptDeleteWorkerResponses = {
  */
 export type WorkerScriptDeleteWorkerResponse = WorkerScriptDeleteWorkerStatus200;
 
+export type WorkerListScriptSecretsPath = {
+  /**
+   * @description Identifier.
+   * @maxLength 32
+   * @example 023e105f4ecef8ad9ca31a8372d0c353
+   * @type string
+   */
+  account_id: WorkersIdentifier;
+  /**
+   * @description Name of the script.
+   * @pattern ^[a-z0-9_][a-z0-9-_]*$
+   * @example this-is_my_script-01
+   * @type string
+   */
+  script_name: WorkersScriptName;
+};
+
+export type WorkerListScriptSecretsStatus200 = WorkersApiResponseCommon & {
+  result?: WorkersSecret[];
+};
+
+export type WorkerListScriptSecretsStatus4XX = WorkersApiResponseCommonFailure;
+
+export type WorkerListScriptSecretsOptions = {
+  body?: never;
+  path: WorkerListScriptSecretsPath;
+  query?: never;
+  headers?: never;
+};
+
+export type WorkerListScriptSecretsResponses = {
+  '200': WorkerListScriptSecretsStatus200;
+  '4XX': WorkerListScriptSecretsStatus4XX;
+};
+
+/**
+ * @description Union of all possible responses
+ */
+export type WorkerListScriptSecretsResponse = WorkerListScriptSecretsStatus200;
+
+export type WorkerPatchScriptSecretsBulkPath = {
+  /**
+   * @description Identifier.
+   * @maxLength 32
+   * @example 023e105f4ecef8ad9ca31a8372d0c353
+   * @type string
+   */
+  account_id: WorkersIdentifier;
+  /**
+   * @description Name of the script.
+   * @pattern ^[a-z0-9_][a-z0-9-_]*$
+   * @example this-is_my_script-01
+   * @type string
+   */
+  script_name: WorkersScriptName;
+};
+
+export type WorkerPatchScriptSecretsBulkStatus200 = WorkersApiResponseCommon & {
+  /**
+   * @description Map of secret names to secret metadata for resulting secrets.
+   * @type object | undefined
+   */
+  result?: WorkersSecretPatchResponse;
+};
+
+export type WorkerPatchScriptSecretsBulkStatus429 = WorkersApiResponseCommonFailure;
+
+export type WorkerPatchScriptSecretsBulkStatus4XX = WorkersApiResponseCommonFailure;
+
+/**
+ * @description JSON Merge Patch (RFC 7396) request body for bulk secret changes.
+ *
+ * @type object
+ */
+export type WorkerPatchScriptSecretsBulkBodyJson = WorkersSecretPatchRequest;
+
+/**
+ * @description JSON Merge Patch (RFC 7396) request body for bulk secret changes.
+ *
+ * @type object
+ */
+export type WorkerPatchScriptSecretsBulkBodyMergePatchJson = WorkersSecretPatchRequest;
+
+export type WorkerPatchScriptSecretsBulkBody = WorkerPatchScriptSecretsBulkBodyJson | WorkerPatchScriptSecretsBulkBodyMergePatchJson;
+
+export type WorkerPatchScriptSecretsBulkOptions = {
+  body: WorkerPatchScriptSecretsBulkBodyJson;
+  path: WorkerPatchScriptSecretsBulkPath;
+  query?: never;
+  headers?: never;
+  contentType?: {
+    request: 'application/json';
+  };
+} | {
+  body: WorkerPatchScriptSecretsBulkBodyMergePatchJson;
+  path: WorkerPatchScriptSecretsBulkPath;
+  query?: never;
+  headers?: never;
+  contentType: {
+    request: 'application/merge-patch+json';
+  };
+};
+
+export type WorkerPatchScriptSecretsBulkResponses = {
+  '200': WorkerPatchScriptSecretsBulkStatus200;
+  '429': WorkerPatchScriptSecretsBulkStatus429;
+  '4XX': WorkerPatchScriptSecretsBulkStatus4XX;
+};
+
+/**
+ * @description Union of all possible responses
+ */
+export type WorkerPatchScriptSecretsBulkResponse = WorkerPatchScriptSecretsBulkStatus200;
+
 export type WorkerSubdomainGetSubdomainPath = {
   /**
    * @description Identifier.
@@ -7493,7 +7865,7 @@ export type DnsRecordsForAZoneListDnsRecordsQuery = {
    */
   search?: DnsRecordsSearch;
   /**
-   * @description Whether to match all tag search requirements or at least one (any). If set to `all`, acts like a logical AND between tag filters. If set to `any`, acts like a logical OR instead. Note that the regular `match` parameter is still used to combine the resulting condition with other filters that aren't related to tags.
+   * @description Whether to match all tag search requirements or at least one (any). If set to `all`, acts like a logical AND between tag filters. If set to `any`, acts like a logical OR instead. Note that the regular `match` parameter is still used to combine the resulting condition with other filters that aren't related to tags. The legacy `tag-match` parameter is an alias for this parameter.
    *
    * @default 'all'
    * @example any
@@ -7501,9 +7873,23 @@ export type DnsRecordsForAZoneListDnsRecordsQuery = {
    */
   tag_match?: DnsRecordsTagMatchKey;
   /**
-   * @description Page number of paginated results.
+   * @description Opaque token for cursor pagination, obtained from `result_info.cursor` of the previous response. An empty value starts cursor pagination. Mutually exclusive with `page` and `prev_cursor`.
+   *
+   * @maxLength 6144
+   * @type string | undefined
+   */
+  cursor?: string;
+  /**
+   * @description Opaque token for requesting the previous page in cursor pagination, obtained from `result_info.prev_cursor` of the previous response. Mutually exclusive with `page` and `cursor`.
+   *
+   * @minLength 1
+   * @maxLength 6144
+   * @type string | undefined
+   */
+  prev_cursor?: string;
+  /**
+   * @description Page number for offset pagination.
    * @minimum 1
-   * @default 1
    * @type number | undefined
    */
   page?: DnsRecordsPage;
@@ -7552,7 +7938,7 @@ export type DnsRecordsForAZoneListDnsRecordsQuery = {
   shadowing_name?: string;
 };
 
-export type DnsRecordsForAZoneListDnsRecordsStatus200 = DnsRecordsDnsResponseCollection;
+export type DnsRecordsForAZoneListDnsRecordsStatus200 = DnsRecordsDnsResponseList;
 
 export type DnsRecordsForAZoneListDnsRecordsStatus4XX = DnsRecordsApiResponseCommonFailure;
 

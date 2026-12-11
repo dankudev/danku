@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
@@ -48,6 +48,8 @@ function mockCloudflare(overrides: Record<string, unknown>) {
     "GET /workers/scripts": ok([]),
     "GET /workers/domains": ok([]),
     "GET /workers/subdomain": ok({ subdomain: "acme-team" }),
+    // Read on each update of the Worker, to remove the secrets deploy.ts no longer declares.
+    "GET /workers/scripts/acme-web/secrets": ok([]),
     // Rulesets are read in every zone danku uses: acme.dev has none.
     [`GET /zones/${zoneId}/rulesets`]: ok([]),
     ...overrides,
@@ -534,6 +536,89 @@ test("a renamed Worker keeping its domain frees it before the new one is uploade
     `PUT /zones/${zoneId}/tags`,
   ]);
   expect(writes(requests).slice(3)).toEqual(["PUT /tags"]);
+});
+
+test("secrets are checked before any call, uploaded with the Worker, and removed once dropped", async () => {
+  const dir = await project(
+    built(
+      'new Worker("web", { app: "apps/web", env: { STRIPE_SECRET_KEY: secret(), RESEND_API_KEY: secret() } });',
+    ),
+  );
+  // GitHub Actions passes an unset secret as an empty value; the token isn't set either.
+  vi.stubEnv("STRIPE_SECRET_KEY", "");
+  vi.stubEnv("RESEND_API_KEY", "re_1");
+  const fetch = vi.spyOn(globalThis, "fetch");
+  expect(await danku(["deploy"], vi.fn<Run>())).toEqual({
+    exitCode: 1,
+    stdout: "",
+    stderr:
+      'Set these environment variables to deploy: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (Cloudflare\'s API); STRIPE_SECRET_KEY (secrets of Worker "web")',
+  });
+  expect(fetch).not.toHaveBeenCalled();
+
+  // The values go up with the Worker, in a file that's gone once wrangler is done.
+  vi.stubEnv("STRIPE_SECRET_KEY", "sk_live_1");
+  let file = "";
+  let uploaded: unknown;
+  const run = vi.fn<Run>(async (_command, args) => {
+    file = args.at(-1)!;
+    uploaded = JSON.parse(await readFile(file, "utf8"));
+  });
+  const first = mockCloudflare({
+    "GET /workers/scripts": () => ok(file ? [{ id: "acme-web", tag: workerTag }] : []),
+    "PUT /tags": ok({}),
+  });
+  expect(await danku(["deploy"], run)).toEqual({
+    exitCode: 0,
+    stdout: `+ Worker web: create acme-web → ${workersDev}`,
+    stderr: "",
+  });
+  expect(run.mock.calls).toEqual([
+    ["vp", ["exec", "wrangler", "deploy", "--secrets-file", file], join(dir, "apps/web")],
+  ]);
+  expect(uploaded).toEqual({ STRIPE_SECRET_KEY: "sk_live_1", RESEND_API_KEY: "re_1" });
+  expect(existsSync(file)).toBe(false);
+  const { tags } = first.find(({ route }) => route === "PUT /tags")!.body as {
+    tags: Record<string, string>;
+  };
+  const account = (secrets: string[]) => ({
+    "GET /tags/resources": ok([tagged(workerTag, tags, "worker")]),
+    "GET /workers/scripts": ok([{ id: "acme-web", tag: workerTag }]),
+    "GET /workers/scripts/acme-web/secrets": ok(
+      secrets.map((name) => ({ name, type: "secret_text" })),
+    ),
+  });
+
+  // The same values and build: nothing to do.
+  await copy(dir);
+  mockCloudflare(account(["STRIPE_SECRET_KEY", "RESEND_API_KEY"]));
+  expect(await danku(["deploy"], vi.fn<Run>())).toEqual({
+    exitCode: 0,
+    stdout: `= Worker web: no changes → ${workersDev}`,
+    stderr: "",
+  });
+
+  // A changed value redeploys the same build. Secrets deploy.ts doesn't declare (dropped from it,
+  // or set in the dashboard) are removed afterwards, in one call.
+  vi.stubEnv("STRIPE_SECRET_KEY", "sk_live_2");
+  await copy(dir);
+  const again = mockCloudflare({
+    ...account(["STRIPE_SECRET_KEY", "RESEND_API_KEY", "OLD_KEY"]),
+    "PATCH /workers/scripts/acme-web/secrets-bulk": ok({}),
+    "GET /tags": ok({ tags }),
+    "PUT /tags": ok({}),
+  });
+  const rerun = vi.fn<Run>();
+  expect(await danku(["deploy"], rerun)).toEqual({
+    exitCode: 0,
+    stdout: `~ Worker web: update acme-web → ${workersDev}`,
+    stderr: "",
+  });
+  expect(rerun).toHaveBeenCalledOnce();
+  expect(writes(again)).toEqual(["PATCH /workers/scripts/acme-web/secrets-bulk", "PUT /tags"]);
+  expect(again.find(({ route }) => route.startsWith("PATCH "))!.body).toEqual({
+    secrets: { OLD_KEY: null },
+  });
 });
 
 const mail = `const zone = new Zone("acme.dev");
@@ -1100,7 +1185,8 @@ test("Cloudflare's problems are reported in one line", async () => {
     message: string;
   }[] = [
     {
-      message: "Set CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID to deploy Cloudflare resources",
+      message:
+        "Set these environment variables to deploy: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (Cloudflare's API)",
     },
     {
       routes: {

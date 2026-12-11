@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { readdir, readFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join, posix, relative, sep } from "node:path";
 
 import { CliError } from "../../error.ts";
@@ -37,6 +38,34 @@ const builds: Record<Adapter, string[]> = {
 /** SvelteKit's server-only files, which a static app's build accepts and never runs. */
 const serverFile = /(^|[/\\])(hooks\.server|\+server|\+page\.server|\+layout\.server)\.[jt]s$/;
 
+/** A private environment variable of an app, made by secret(). */
+export class Secret {
+  constructor(readonly description?: string) {}
+}
+
+/** A public environment variable of an app, made by variable(). */
+export class Variable {
+  constructor(readonly description?: string) {}
+}
+
+/**
+ * A value only the app's server code may see, read when the app starts: `env: { STRIPE_SECRET_KEY:
+ * secret() }`; the app imports it from `$app/env/private`. `danku deploy` uploads it to the Worker,
+ * from the environment variable with the same name; locally the app reads it from its .env.
+ */
+export function secret({ description }: { description?: string } = {}): Secret {
+  return new Secret(description);
+}
+
+/**
+ * A public value, built into the app: `env: { POSTHOG_KEY: variable() }`; any code imports it from
+ * `$app/env/public`. The build reads it from the environment variable with the same name (CI's,
+ * or locally the app's .env); `danku deploy` uploads nothing for it.
+ */
+export function variable({ description }: { description?: string } = {}): Variable {
+  return new Variable(description);
+}
+
 /**
  * What deploy.ts sets on a Worker. Where the app is served: `zone` (example.com), or `subdomain` in
  * it (`"app"`, app.example.com); Cloudflare creates the DNS record and certificate. Without a zone,
@@ -47,6 +76,11 @@ export type WorkerInputs = {
   app: string;
   /** Binding name → resource, e.g. `{ DB: db }`; the app reads them from `cloudflare:workers`. */
   bindings?: Record<string, D1>;
+  /**
+   * The app's environment variables, `danku generate` declares them in its src/env.ts: name →
+   * secret() or variable(), e.g. `{ STRIPE_SECRET_KEY: secret(), POSTHOG_KEY: variable() }`.
+   */
+  env?: Record<string, Secret | Variable>;
 } & (InZone | { zone?: undefined; subdomain?: undefined });
 
 /**
@@ -69,6 +103,7 @@ export function wranglerConfig(worker: Worker, project: string, adapter: Adapter
       assets: { directory: "build", not_found_handling: "single-page-application" },
     };
   }
+  const secrets = worker.secrets();
   return {
     $schema: "./node_modules/wrangler/config-schema.json",
     name: worker.cloudName(project),
@@ -90,6 +125,10 @@ export function wranglerConfig(worker: Worker, project: string, adapter: Adapter
         migrations_dir: posix.relative(worker.inputs.app, database.inputs.migrations),
       }),
     })),
+    // Types them in worker-configuration.d.ts whatever the local .env holds, warns in local dev
+    // when one is missing, and makes wrangler refuse to deploy without them. Variables are in the
+    // build, not the Worker's environment.
+    ...(secrets.length > 0 && { secrets: { required: secrets.map(([name]) => name) } }),
   };
 }
 
@@ -171,6 +210,15 @@ export class Worker extends Resource<WorkerInputs, WorkerOutputs> {
 
   constructor(name: string, inputs: WorkerInputs) {
     super(name, inputs);
+    // An environment variable's name, and an identifier in src/env.ts.
+    const invalid = Object.keys(inputs.env ?? {}).find(
+      (it) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(it),
+    );
+    if (invalid) {
+      throw new CliError(
+        `Worker "${name}": the environment variable ${invalid} needs a name of letters, digits and underscores, not starting with a digit`,
+      );
+    }
     // Fails on a subdomain that can't be a website's hostname.
     const hostname = this.hostname();
     // A custom domain serves one Worker: the second deploy would take it from the first.
@@ -183,7 +231,8 @@ export class Worker extends Resource<WorkerInputs, WorkerOutputs> {
 
   /**
    * How the app is built, from its package.json. Stops on an app danku can't deploy: one on neither
-   * adapter, and a static one with bindings or server files, which it would accept and never run.
+   * adapter, and a static one with bindings, secrets or server files, which it would accept and
+   * never use.
    */
   async adapter(root: string): Promise<Adapter> {
     const { app, bindings = {} } = this.inputs;
@@ -207,6 +256,12 @@ export class Worker extends Resource<WorkerInputs, WorkerOutputs> {
         `${label}: ${app} is a static app (adapter-static), with no server to use bindings; remove them, or build it with adapter-cloudflare`,
       );
     }
+    const [secret] = this.secrets();
+    if (secret) {
+      throw new CliError(
+        `${label}: ${app} is a static app (adapter-static), with no server to keep the secret ${secret[0]}; make it a variable() if it can be public, or build ${app} with adapter-cloudflare`,
+      );
+    }
     const files = await readdir(join(root, app, "src"), { recursive: true }).catch(() => []);
     const server = files.find((file) => serverFile.test(file));
     if (server) {
@@ -215,6 +270,13 @@ export class Worker extends Resource<WorkerInputs, WorkerOutputs> {
       );
     }
     return "static";
+  }
+
+  /** Its app's secrets: name → secret. */
+  secrets(): [string, Secret][] {
+    return Object.entries(this.inputs.env ?? {}).filter(
+      (entry): entry is [string, Secret] => entry[1] instanceof Secret,
+    );
   }
 
   /** Where it's served, if it has a zone: app.example.com. */
@@ -242,10 +304,14 @@ export class Worker extends Resource<WorkerInputs, WorkerOutputs> {
     }
   }
 
-  /** The compatibility date and every file of the build, so a new build redeploys. */
+  /**
+   * The compatibility date, the secrets' values and every file of the build, so a new build or a
+   * changed value redeploys. Only the hash of it all is stored, in the Worker's tags.
+   */
   async fingerprint(root: string): Promise<string> {
     const app = join(root, this.inputs.app);
     const hash = createHash("sha256").update(compatibilityDate);
+    for (const [name] of this.secrets()) hash.update(JSON.stringify([name, process.env[name]]));
     for (const folder of builds[await this.adapter(root)]) {
       const dir = join(app, folder);
       const entries = await readdir(dir, { recursive: true, withFileTypes: true }).catch(() => {
@@ -279,15 +345,41 @@ export class Worker extends Resource<WorkerInputs, WorkerOutputs> {
 
   async update(owner: Owner, root: string, run: Run): Promise<void> {
     await this.upload(root, run);
+    // Uploads only add secrets: ones no longer in deploy.ts (or set in the dashboard) would stay
+    // readable by the app's code. They go together, in one more version.
+    const { client, path } = cloudflare();
+    const script = { ...path, script_name: this.cloudName(owner.project) };
+    const { data } = await client.workerListScriptSecrets({ path: script });
+    const declared = this.secrets().map(([name]) => name);
+    const stale = (data.result ?? []).filter(({ name }) => !declared.includes(name));
+    if (stale.length > 0) {
+      await client.workerPatchScriptSecretsBulk({
+        path: script,
+        body: { secrets: Object.fromEntries(stale.map(({ name }) => [name, null])) },
+      });
+    }
     await retag({ type: "worker", id: this.id! }, owner);
   }
 
   /**
    * Deploys the build with the app's wrangler.jsonc, as `danku generate` wrote it (CI runs it in
-   * `prepare` and `build`). Without a TTY, wrangler doesn't write the database ids it finds back
-   * into the file.
+   * `prepare` and `build`), and its secrets with it, so no version runs new code with old secrets.
+   * Without a TTY, wrangler doesn't write the database ids it finds back into the file.
    */
   private async upload(root: string, run: Run): Promise<void> {
-    await run("vp", ["exec", "wrangler", "deploy"], join(root, this.inputs.app));
+    const app = join(root, this.inputs.app);
+    const secrets = this.secrets();
+    if (secrets.length === 0) return run("vp", ["exec", "wrangler", "deploy"], app);
+    // JSON, not .env, whose values wrangler expands `$` in. In a folder of its own, outside the
+    // app and readable only by this user, and deleted once uploaded.
+    const dir = await mkdtemp(join(tmpdir(), "danku-"));
+    try {
+      const file = join(dir, "secrets.json");
+      const values = Object.fromEntries(secrets.map(([name]) => [name, process.env[name]]));
+      await writeFile(file, JSON.stringify(values), { mode: 0o600 });
+      await run("vp", ["exec", "wrangler", "deploy", "--secrets-file", file], app);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   }
 }

@@ -51,6 +51,26 @@ export async function deploy(run: Run): Promise<void> {
     hashes.set(resource, hash.digest("hex").slice(0, 16));
   }
 
+  // Everything the deploy reads from the environment, reported together before the first call. An
+  // empty value counts as missing: GitHub Actions passes an unset secret as one.
+  const missing = [
+    // Every kind is Cloudflare's; the names are the ones wrangler reads.
+    ...(active.length > 0
+      ? [{ names: ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"], why: "Cloudflare's API" }]
+      : []),
+    ...declared.flatMap((it) =>
+      it instanceof Worker
+        ? [{ names: it.secrets().map(([name]) => name), why: `secrets of Worker "${it.name}"` }]
+        : [],
+    ),
+  ].flatMap(({ names, why }) => {
+    const unset = names.filter((name) => !process.env[name]);
+    return unset.length > 0 ? [`${unset.join(", ")} (${why})`] : [];
+  });
+  if (missing.length > 0) {
+    throw new CliError(`Set these environment variables to deploy: ${missing.join("; ")}`);
+  }
+
   const found = (
     await Promise.all(
       active.map(async (kind) => (await kind.list()).map((existing) => ({ ...existing, kind }))),

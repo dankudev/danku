@@ -4,7 +4,7 @@
 */
 
 import type { ClientConfig, ClientInstance, Options, Unwrappable, RequestResult } from './.kubb/client.ts'
-import type { D1ListDatabasesOptions, D1ListDatabasesResponses, D1CreateDatabaseOptions, D1CreateDatabaseResponses, TagsGetOptions, TagsGetResponses, TagsSetOptions, TagsSetResponses, TagsListOptions, TagsListResponses, WorkersDomainsListOptions, WorkersDomainsListResponses, WorkersDomainsDeleteOptions, WorkersDomainsDeleteResponses, WorkerScriptListWorkersOptions, WorkerScriptListWorkersResponses, WorkerScriptDeleteWorkerOptions, WorkerScriptDeleteWorkerResponses, WorkerSubdomainGetSubdomainOptions, WorkerSubdomainGetSubdomainResponses, ZonesGetOptions, ZonesGetResponses, DnsRecordsForAZoneListDnsRecordsOptions, DnsRecordsForAZoneListDnsRecordsResponses, DnsRecordsForAZoneCreateDnsRecordOptions, DnsRecordsForAZoneCreateDnsRecordResponses, DnsRecordsForAZoneDeleteDnsRecordOptions, DnsRecordsForAZoneDeleteDnsRecordResponses, DnsRecordsForAZoneUpdateDnsRecordOptions, DnsRecordsForAZoneUpdateDnsRecordResponses, ListZoneRulesetsOptions, ListZoneRulesetsResponses, CreateZoneRulesetOptions, CreateZoneRulesetResponses, GetZoneRulesetOptions, GetZoneRulesetResponses, CreateZoneRulesetRuleOptions, CreateZoneRulesetRuleResponses, DeleteZoneRulesetRuleOptions, DeleteZoneRulesetRuleResponses, UpdateZoneRulesetRuleOptions, UpdateZoneRulesetRuleResponses, TagsZoneGetOptions, TagsZoneGetResponses, TagsZoneSetOptions, TagsZoneSetResponses } from './types.ts'
+import type { D1ListDatabasesOptions, D1ListDatabasesResponses, D1CreateDatabaseOptions, D1CreateDatabaseResponses, TagsGetOptions, TagsGetResponses, TagsSetOptions, TagsSetResponses, TagsListOptions, TagsListResponses, WorkersDomainsListOptions, WorkersDomainsListResponses, WorkersDomainsDeleteOptions, WorkersDomainsDeleteResponses, WorkerScriptListWorkersOptions, WorkerScriptListWorkersResponses, WorkerScriptDeleteWorkerOptions, WorkerScriptDeleteWorkerResponses, WorkerListScriptSecretsOptions, WorkerListScriptSecretsResponses, WorkerPatchScriptSecretsBulkOptions, WorkerPatchScriptSecretsBulkResponses, WorkerSubdomainGetSubdomainOptions, WorkerSubdomainGetSubdomainResponses, ZonesGetOptions, ZonesGetResponses, DnsRecordsForAZoneListDnsRecordsOptions, DnsRecordsForAZoneListDnsRecordsResponses, DnsRecordsForAZoneCreateDnsRecordOptions, DnsRecordsForAZoneCreateDnsRecordResponses, DnsRecordsForAZoneDeleteDnsRecordOptions, DnsRecordsForAZoneDeleteDnsRecordResponses, DnsRecordsForAZoneUpdateDnsRecordOptions, DnsRecordsForAZoneUpdateDnsRecordResponses, ListZoneRulesetsOptions, ListZoneRulesetsResponses, CreateZoneRulesetOptions, CreateZoneRulesetResponses, GetZoneRulesetOptions, GetZoneRulesetResponses, CreateZoneRulesetRuleOptions, CreateZoneRulesetRuleResponses, DeleteZoneRulesetRuleOptions, DeleteZoneRulesetRuleResponses, UpdateZoneRulesetRuleOptions, UpdateZoneRulesetRuleResponses, TagsZoneGetOptions, TagsZoneGetResponses, TagsZoneSetOptions, TagsZoneSetResponses } from './types.ts'
 import { createClient, withUnwrap } from './.kubb/client.ts'
 
 export class CloudflareClient {
@@ -22,7 +22,7 @@ export class CloudflareClient {
     public d1ListDatabases<ThrowOnError extends boolean = true>(options: Options<D1ListDatabasesOptions, ThrowOnError>): Unwrappable<RequestResult<D1ListDatabasesResponses, ThrowOnError>> {
     const { client: request = this.client, ...config } = options
 
-    return withUnwrap(request({ method: 'GET', url: '/accounts/{account_id}/d1/database', security: [{ type: 'http', scheme: 'bearer' }, { type: 'apiKey', name: 'X-Auth-Email', in: 'header' }, { type: 'apiKey', name: 'X-Auth-Key', in: 'header' }], ...config, throwOnError: config.throwOnError ?? true }) as Promise<RequestResult<D1ListDatabasesResponses, ThrowOnError>>)
+    return withUnwrap(request({ method: 'GET', url: '/accounts/{account_id}/d1/database', security: [{ type: 'http', scheme: 'bearer' }, { type: 'apiKey', name: 'X-Auth-Email', in: 'header' }, { type: 'apiKey', name: 'X-Auth-Key', in: 'header' }], styles: { query: { fields: { style: 'form', explode: false } } }, ...config, throwOnError: config.throwOnError ?? true }) as Promise<RequestResult<D1ListDatabasesResponses, ThrowOnError>>)
   }
 
 /**
@@ -114,6 +114,34 @@ export class CloudflareClient {
   }
 
 /**
+   * @description List the names of secrets bound to a Worker script.
+   * @summary List secrets bound to a Worker script
+   * {@link /accounts/:account_id/workers/scripts/:script_name/secrets}
+   */
+    public workerListScriptSecrets<ThrowOnError extends boolean = true>(options: Options<WorkerListScriptSecretsOptions, ThrowOnError>): Unwrappable<RequestResult<WorkerListScriptSecretsResponses, ThrowOnError>> {
+    const { client: request = this.client, ...config } = options
+
+    return withUnwrap(request({ method: 'GET', url: '/accounts/{account_id}/workers/scripts/{script_name}/secrets', security: [{ type: 'http', scheme: 'bearer' }, { type: 'apiKey', name: 'X-Auth-Email', in: 'header' }, { type: 'apiKey', name: 'X-Auth-Key', in: 'header' }], ...config, throwOnError: config.throwOnError ?? true }) as Promise<RequestResult<WorkerListScriptSecretsResponses, ThrowOnError>>)
+  }
+
+/**
+   * @description Create, update, or delete multiple secrets on a Worker script in a single operation using JSON Merge Patch (RFC 7396).
+   * This operation creates a single version with all changes included.
+   * Prefer this API instead of changing many secrets individually.
+   * Usage:
+   * - To create or update a secret, set its value to a secret object.
+   * - To delete a secret, set its value to `null`.
+   * - Secrets not included in the request are left unchanged.
+   * @summary Patch multiple Worker script secrets
+   * {@link /accounts/:account_id/workers/scripts/:script_name/secrets-bulk}
+   */
+    public workerPatchScriptSecretsBulk<ThrowOnError extends boolean = true>(options: Options<WorkerPatchScriptSecretsBulkOptions, ThrowOnError>): Unwrappable<RequestResult<WorkerPatchScriptSecretsBulkResponses, ThrowOnError>> {
+    const { client: request = this.client, ...config } = options
+
+    return withUnwrap(request<WorkerPatchScriptSecretsBulkOptions['body']>({ method: 'PATCH', url: '/accounts/{account_id}/workers/scripts/{script_name}/secrets-bulk', security: [{ type: 'http', scheme: 'bearer' }, { type: 'apiKey', name: 'X-Auth-Email', in: 'header' }, { type: 'apiKey', name: 'X-Auth-Key', in: 'header' }], contentType: { request: 'application/json' }, ...config, throwOnError: config.throwOnError ?? true }) as Promise<RequestResult<WorkerPatchScriptSecretsBulkResponses, ThrowOnError>>)
+  }
+
+/**
    * @description Returns a Workers subdomain for an account.
    * @summary Get a Workers Subdomain
    * {@link /accounts/:account_id/workers/subdomain}
@@ -137,7 +165,7 @@ export class CloudflareClient {
   }
 
 /**
-   * @description List, search, sort, and filter a zones' DNS records.
+   * @description List, search, sort, and filter a zone's DNS records. Requests with `cursor` or `prev_cursor` use cursor pagination. Otherwise, the endpoint uses offset pagination. To start cursor pagination, set `cursor` to an empty value, then pass `result_info.cursor` from the previous response to request the next page. Cursor-paginated responses do not include `page`, `total_count`, or `total_pages`. Cursor tokens are opaque and can vary in length. Pass them back unchanged and do not assume a fixed length.
    * @summary List DNS Records
    * {@link /zones/:zone_id/dns_records}
    */

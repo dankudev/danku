@@ -15,6 +15,7 @@ Every app gets:
 
 - The app's Worker in `danku/deploy.ts`, served on the required `domain` option (`danku create` passes its domains). The Worker goes in the zone `deploy.ts` already declares for that domain, or for a parent domain of it on a subdomain (`domain:app.example.com` gives `zone: exampleCom, subdomain: "app"`); otherwise in a new zone, a variable named after its domain in camelCase (`const exampleCom = new Zone("example.com")`, `mySiteCoUk` for `my-site.co.uk`, `zone1passwordCom` for a domain starting with a digit). Add the domain to Cloudflare before the first deploy: `danku deploy` waits until its zone is active.
 - `wrangler.jsonc`, written by `danku generate` from `danku/deploy.ts` and gitignored: `prepare` writes it after an install, and `check` before type checking.
+- `src/env.ts`, generated and gitignored the same way: SvelteKit's declaration of the app's environment variables, which are declared in its Worker's `env` in `danku/deploy.ts`, as a `secret()` (server only, from `$app/env/private`) or a `variable()` (public, from `$app/env/public`), not in this file.
 - Icons as Tailwind classes with `@iconify/tailwind4`. It adds no icon set: install the ones you use from [Icônes](https://icones.js.org), e.g. `@iconify-json/ph` for `<span class="icon-[ph--house]"></span>`.
 - When the app (or its monorepo root) uses Vite+: `check` also runs `vp check --deny-warnings`, and the repo root's `vite.config.ts` formats `.svelte` files and sorts imports.
 - No barrel file: sv's placeholder `src/lib/index.ts` and the bare `#lib` import are removed; `#lib/*` still imports any file in `src/lib`.
@@ -37,7 +38,7 @@ The default, which also gets:
 With `spa:yes`: files only, rendered in the browser, with no server code to run. It gets:
 
 - `adapter({ fallback: "index.html" })`, and `export const ssr = false` in `src/routes/+layout.ts`. Cloudflare serves the build's files, and `index.html` for any other path, where the app's router takes over.
-- No server code: `danku generate` refuses `+server`, `+page.server`, `+layout.server` and `hooks.server` files, which the build would accept and never run, so load data in the browser, from `+page.ts` and `+layout.ts`. No database, Worker types or SEO either.
+- No server code: `danku generate` refuses `+server`, `+page.server`, `+layout.server` and `hooks.server` files, which the build would accept and never run, so load data in the browser, from `+page.ts` and `+layout.ts`. No database, secrets, Worker types or SEO either.
 - `static/robots.txt` keeping search engines out: it's an app, not a website.
 - `wrangler`, which `danku deploy` uploads the build with, and `preview` with `wrangler dev`, which serves the build as Cloudflare does, on `http://localhost:4173`. Its runtime, workerd, is allowed to run its install script.
 

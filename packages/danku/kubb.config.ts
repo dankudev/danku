@@ -24,6 +24,8 @@ const include = [
   "tags-zone-get",
   "tags-zone-set",
   "updateZoneRulesetRule",
+  "worker-list-script-secrets",
+  "worker-patch-script-secrets-bulk",
   "worker-script-delete-worker",
   "worker-script-list-workers",
   "worker-subdomain-get-subdomain",
