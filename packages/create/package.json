@@ -1,7 +1,6 @@
 {
   "name": "@dankudev/create",
   "version": "0.0.0",
-  "private": true,
   "description": "Full-stack Vite+ codebase for real businesses, with infrastructure in TypeScript",
   "keywords": [
     "full-stack",
@@ -12,8 +11,19 @@
     "vite-plus"
   ],
   "license": "MIT",
-  "bin": "./bin/index.ts",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dankudev/danku.git",
+    "directory": "packages/create"
+  },
+  "bin": "./dist/index.mjs",
+  "files": [
+    "dist"
+  ],
   "type": "module",
+  "scripts": {
+    "prepack": "vp pack bin/index.ts"
+  },
   "devDependencies": {
     "@types/node": "catalog:"
   },
