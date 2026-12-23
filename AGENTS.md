@@ -33,3 +33,17 @@ release. Add a tool name to select part of the graph. For example, run
 - [ ] If setup, runtime, or package-manager behavior looks wrong, run `vp env doctor` and include its output when asking for help.
 
 <!--VITE PLUS END-->
+
+# Releases
+
+Every pull request that changes a published package gets exactly one changeset:
+
+```bash
+vp exec changeset --minor "@dankudev/create" -m "Add the --domain option"
+```
+
+- `--patch` is for fixes and `--minor` is for everything else, including breaking changes. Use `--major` only when asked.
+- The message goes into the changelog: one sentence for users, in command form, without a period.
+- If the pull request changes several packages, name them all in the same command, separated by commas.
+- If the branch already has a changeset, edit that file instead of adding another.
+- Never run `changeset version`, publish or create version tags. The pipeline does that.
