@@ -1,6 +1,6 @@
 {
   "name": "@dankudev/create",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Full-stack Vite+ codebase for real businesses, with infrastructure in TypeScript",
   "keywords": [
     "full-stack",
