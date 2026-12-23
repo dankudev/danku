@@ -1,0 +1,23 @@
+{
+  "name": "@dankudev/create",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Full-stack Vite+ codebase for real businesses, with infrastructure in TypeScript",
+  "keywords": [
+    "full-stack",
+    "iac",
+    "infrastructure-as-code",
+    "template",
+    "typescript",
+    "vite-plus"
+  ],
+  "license": "MIT",
+  "bin": "./bin/index.ts",
+  "type": "module",
+  "devDependencies": {
+    "@types/node": "catalog:"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  }
+}
