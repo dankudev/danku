@@ -26,6 +26,7 @@ jobs:
         with:
           cache: true
       - run: vp check
+      - run: vp test
       - uses: changesets/action/select-mode@8e7ff653316c02f4d48119ea3c54515d9625d65a # v2.2.0
         id: release
         if: github.event_name == 'push'

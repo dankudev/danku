@@ -18,7 +18,8 @@
   },
   "bin": "./dist/index.mjs",
   "files": [
-    "dist"
+    "dist",
+    "templates"
   ],
   "type": "module",
   "scripts": {
