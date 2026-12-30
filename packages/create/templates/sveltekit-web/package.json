@@ -1,0 +1,51 @@
+{
+  "name": "web",
+  "private": true,
+  "type": "module",
+  "imports": {
+    "#lib/*": "./src/lib/*"
+  },
+  "scripts": {
+    "dev": "vp dev",
+    "build": "vp build",
+    "preview": "vp preview",
+    "prepare": "cf workers types && svelte-kit sync",
+    "check": "cf workers types && svelte-kit sync && drizzle-kit check --config src/lib/server/db/config.ts && vp check --deny-warnings && svelte-check --tsconfig ./tsconfig.json",
+    "check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
+    "test": "playwright install && playwright test",
+    "migrations:add": "drizzle-kit generate --config src/lib/server/db/config.ts",
+    "migrations:apply": "cf d1 migrations apply 11111111-1111-4111-8111-111111111111 --local --dir src/lib/server/db/migrations"
+  },
+  "devDependencies": {
+    "@iconify/tailwind4": "^1.2.3",
+    "@mdsvex/plugin-anchors": "^0.1.0",
+    "@mdsvex/plugin-callouts": "^0.1.0",
+    "@mdsvex/plugin-code-blocks": "^0.1.0",
+    "@mdsvex/plugin-embeds": "^0.1.0",
+    "@mdsvex/plugin-external-links": "^0.1.0",
+    "@mdsvex/plugin-figures": "^0.1.0",
+    "@mdsvex/plugin-link-check": "^0.1.0",
+    "@mdsvex/plugin-toc": "^0.1.0",
+    "@playwright/test": "^1.65.1",
+    "@sveltejs/adapter-cloudflare": "^10.0.0",
+    "@sveltejs/enhanced-img": "^1.0.1",
+    "@sveltejs/kit": "^3.2.0",
+    "@sveltejs/vite-plugin-svelte": "^7.3.1",
+    "@tailwindcss/forms": "^0.5.11",
+    "@tailwindcss/typography": "^0.5.20",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^26",
+    "cf": "^1.4.0",
+    "drizzle-kit": "^0.31.11",
+    "drizzle-orm": "^0.45.4",
+    "mdsvex": "^1.0.0",
+    "posthog-js": "^1.467.16",
+    "svelte": "^5.57.3",
+    "svelte-check": "^4.7.8",
+    "tailwindcss": "^4.3.5",
+    "takumi-js": "^2.24.2",
+    "typescript": "^6.0.3",
+    "vite": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

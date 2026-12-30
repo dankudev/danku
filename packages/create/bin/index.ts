@@ -5,7 +5,10 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 
 /** The folders in templates/ that make up a project, and where each one goes in it. */
-const layers = [{ files: "monorepo", to: "." }];
+const layers = [
+  { files: "monorepo", to: "." },
+  { files: "sveltekit-web", to: "apps/web" },
+];
 
 async function main() {
   const { positionals } = parseArgs({ allowPositionals: true });
@@ -13,9 +16,11 @@ async function main() {
   if (
     positionals.length !== 2 ||
     !/^[a-z0-9][a-z0-9-]*$/.test(project) ||
-    !/^([a-z0-9-]+\.)+[a-z0-9-]+$/.test(domain)
+    !/^(?!www\.)([a-z0-9-]+\.)+[a-z0-9-]+$/.test(domain)
   ) {
-    throw new Error("Pass a project name and its domain in lowercase, e.g. my-app example.com");
+    throw new Error(
+      "Pass a project name and its domain in lowercase, without www, e.g. my-app example.com",
+    );
   }
 
   // Fails if the folder exists, so nothing is ever overwritten.
@@ -24,7 +29,6 @@ async function main() {
     const from = path.join(import.meta.dirname, "../templates", files);
     await cp(from, path.join(project, to), {
       recursive: true,
-      // Editors can leave one in the template while danku itself is being developed.
       filter: (source) => path.basename(source) !== "node_modules",
     });
   }

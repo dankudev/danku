@@ -11,6 +11,10 @@ node_modules
 dist
 dist-ssr
 .vitest
+.svelte-kit
+.cloudflare
+.wrangler
+test-results
 *.local
 
 # dotenv environment variable files

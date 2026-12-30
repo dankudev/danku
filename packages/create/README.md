@@ -2,8 +2,8 @@
 
 Full-stack Vite+ codebase for real businesses, with infrastructure in TypeScript.
 
-> Early development: this only creates an empty Vite+ monorepo for now.
+> Early development: this only creates a Vite+ monorepo with a SvelteKit website for now.
 
 ```bash
-vp create "@dankudev" -- my-app example.com
+vp create "@dankudev" --git --no-agent --no-hooks --no-interactive -- my-app example.com
 ```

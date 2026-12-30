@@ -2,7 +2,11 @@ import cloudflare from "@cloudflare/oxlint-config/vite-plus";
 import { defineConfig } from "vite-plus";
 
 export default defineConfig({
-  fmt: {},
+  fmt: {
+    sortImports: true,
+    // drizzle-kit writes these in its own format.
+    ignorePatterns: ["**/migrations/meta"],
+  },
   lint: {
     extends: [cloudflare],
     env: cloudflare.env,

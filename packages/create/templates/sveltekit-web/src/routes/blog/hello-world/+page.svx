@@ -1,0 +1,13 @@
+---
+title: Hello world
+description: A sample article.
+date: 2026-12-30
+---
+
+# {metadata.title}
+
+Write articles in Markdown, with **bold text**, [links](https://mdsvex.com/docs) and Svelte components.
+
+:::tip
+Use `note`, `tip`, `important`, `warning` or `caution`.
+:::

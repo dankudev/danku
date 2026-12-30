@@ -2,11 +2,17 @@ import cloudflare from "@cloudflare/oxlint-config/vite-plus";
 import { defineConfig } from "vite-plus";
 
 export default defineConfig({
-  fmt: {},
+  fmt: {
+    sortImports: true,
+  },
   lint: {
     extends: [cloudflare],
     env: cloudflare.env,
-    ignorePatterns: [...cloudflare.ignorePatterns, "**/worker-configuration.d.ts"],
+    ignorePatterns: [
+      ...cloudflare.ignorePatterns,
+      "**/worker-configuration.d.ts",
+      "packages/create/templates",
+    ],
     options: { typeCheck: true },
     jsPlugins: [{ name: "vite-plus", specifier: "vite-plus/oxlint-plugin" }],
     rules: {

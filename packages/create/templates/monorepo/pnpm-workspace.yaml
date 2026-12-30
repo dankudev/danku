@@ -3,9 +3,17 @@ packages:
   - packages/*
 
 catalogMode: prefer
+engineStrict: true
 
 catalog:
   vite: npm:@voidzero-dev/vite-plus-core@8.4.5000
   vite-plus: 1.12.0
 overrides:
   vite@*: "catalog:"
+
+allowBuilds:
+  # Its script only prints a donation message.
+  core-js: false
+  esbuild: true
+  sharp: true
+  workerd: true

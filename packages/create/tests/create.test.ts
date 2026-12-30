@@ -18,6 +18,7 @@ test("creates a project with its own name and domain", () => {
       ".vscode",
       "AGENTS.md",
       "README.md",
+      "apps",
       "package.json",
       "pnpm-workspace.yaml",
       "tsconfig.json",
@@ -26,6 +27,9 @@ test("creates a project with its own name and domain", () => {
     expect(readFileSync(path.join(project, "package.json"), "utf8")).toContain('"name": "acme"');
     expect(readFileSync(path.join(project, "README.md"), "utf8")).toBe(
       "# acme\n\nRuns on https://acme.dev.\n",
+    );
+    expect(readFileSync(path.join(project, "apps/web/vite.config.ts"), "utf8")).toContain(
+      '"https://acme.dev"',
     );
   } finally {
     rmSync(cwd, { recursive: true });
