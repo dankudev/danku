@@ -1,0 +1,10 @@
+---
+title: Terms of service
+description: The rules for using our website and services.
+---
+
+# {metadata.title}
+
+:::caution
+Draft: replace this text before you launch.
+:::

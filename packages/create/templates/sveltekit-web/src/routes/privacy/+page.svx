@@ -1,0 +1,10 @@
+---
+title: Privacy policy
+description: What data we collect, how we use it and what your rights are.
+---
+
+# {metadata.title}
+
+:::caution
+Draft: replace this text before you launch.
+:::
